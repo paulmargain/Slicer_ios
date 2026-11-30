@@ -41,7 +41,7 @@ enum SegmentEditor {
         let r = max(radiusMM, 0.01)
         let rn = sphere ? Int(floor(r / m.spacingN)) : 0
         var changedAny = false
-        var bLo = Int.max, bHi = Int.min, aLo = Int.max, aHi = Int.min, sLo = Int.max, sHi = Int.min
+        var minB = Int.max, maxB = Int.min, minA = Int.max, maxA = Int.min, minS = Int.max, maxS = Int.min
         volume.voxels.withUnsafeBufferPointer { vox in
             map.data.withUnsafeMutableBufferPointer { lab in
                 let L = lab.baseAddress!, V = vox.baseAddress!
@@ -66,9 +66,9 @@ enum SegmentEditor {
                             let idx = m.voxelIndex(a: a, b: b, slice: s)
                             if edit(idx, L, V, rules, &rec) {
                                 changedAny = true
-                                aLo = min(aLo, a); aHi = max(aHi, a)
-                                bLo = min(bLo, b); bHi = max(bHi, b)
-                                sLo = min(sLo, s); sHi = max(sHi, s)
+                                minA = min(minA, a); maxA = max(maxA, a)
+                                minB = min(minB, b); maxB = max(maxB, b)
+                                minS = min(minS, s); maxS = max(maxS, s)
                             }
                         }
                     }
@@ -76,7 +76,7 @@ enum SegmentEditor {
             }
         }
         if changedAny {
-            let p0 = m.voxel(a: aLo, b: bLo, slice: sLo), p1 = m.voxel(a: aHi, b: bHi, slice: sHi)
+            let p0 = m.voxel(a: minA, b: minB, slice: minS), p1 = m.voxel(a: maxA, b: maxB, slice: maxS)
             let lo = pointwiseMin(p0, p1), hi = pointwiseMax(p0, p1)
             rec.include(lo: lo, hi: hi)
             map.markDirty(lo: lo, hi: hi)
@@ -107,7 +107,7 @@ enum SegmentEditor {
         let b0 = max(0, Int(floor(ys.min()!))), b1 = min(m.height - 1, Int(ceil(ys.max()!)))
         guard b0 <= b1 else { return }
         var changed = false
-        var aLo = Int.max, aHi = Int.min, bLo = Int.max, bHi = Int.min
+        var minA = Int.max, maxA = Int.min, minB = Int.max, maxB = Int.min
         volume.voxels.withUnsafeBufferPointer { vox in
             map.data.withUnsafeMutableBufferPointer { lab in
                 let L = lab.baseAddress!, V = vox.baseAddress!
@@ -133,7 +133,7 @@ enum SegmentEditor {
                             for a in aStart...aEnd {
                                 if edit(m.voxelIndex(a: a, b: b, slice: slice), L, V, rules, &rec) {
                                     changed = true
-                                    aLo = min(aLo, a); aHi = max(aHi, a); bLo = min(bLo, b); bHi = max(bHi, b)
+                                    minA = min(minA, a); maxA = max(maxA, a); minB = min(minB, b); maxB = max(maxB, b)
                                 }
                             }
                         }
@@ -143,7 +143,7 @@ enum SegmentEditor {
             }
         }
         if changed {
-            let p0 = m.voxel(a: aLo, b: bLo, slice: slice), p1 = m.voxel(a: aHi, b: bHi, slice: slice)
+            let p0 = m.voxel(a: minA, b: minB, slice: slice), p1 = m.voxel(a: maxA, b: maxB, slice: slice)
             let lo = pointwiseMin(p0, p1), hi = pointwiseMax(p0, p1)
             rec.include(lo: lo, hi: hi)
             map.markDirty(lo: lo, hi: hi)
@@ -165,7 +165,7 @@ enum SegmentEditor {
         var stack = [Int]()
         stack.reserveCapacity(1 << 16)
         let sx = 1, sy = d.x, sz = d.x * d.y
-        var bLo = seed, bHi = seed
+        var minB = seed, maxB = seed
         var filled = 0
         volume.voxels.withUnsafeBufferPointer { vox in
             map.data.withUnsafeMutableBufferPointer { lab in
@@ -185,9 +185,9 @@ enum SegmentEditor {
                         filled += 1
                         if filled > maxVoxels { break }
                         let k = idx / sz, rem = idx - k * sz, j = rem / sy, i = rem - j * sy
-                        if i < bLo.x { bLo.x = i }; if i > bHi.x { bHi.x = i }
-                        if j < bLo.y { bLo.y = j }; if j > bHi.y { bHi.y = j }
-                        if k < bLo.z { bLo.z = k }; if k > bHi.z { bHi.z = k }
+                        if i < minB.x { minB.x = i }; if i > maxB.x { maxB.x = i }
+                        if j < minB.y { minB.y = j }; if j > maxB.y { maxB.y = j }
+                        if k < minB.z { minB.z = k }; if k > maxB.z { maxB.z = k }
                         @inline(__always) func push(_ n: Int) {
                             if !vis[n] { vis[n] = true; stack.append(n) }
                         }
@@ -201,8 +201,8 @@ enum SegmentEditor {
                 }
             }
         }
-        rec.include(lo: bLo, hi: bHi)
-        map.markDirty(lo: bLo, hi: bHi)
+        rec.include(lo: minB, hi: maxB)
+        map.markDirty(lo: minB, hi: maxB)
     }
 
     /// Threshold effect: the segment becomes exactly the voxels inside `range`
