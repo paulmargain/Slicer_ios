@@ -250,27 +250,27 @@ enum SegmentEditor {
     }
 
     /// Keeps only the largest 6-connected island of `label` (cleans up threshold results).
+    /// Uses one byte of scratch per voxel so it also fits on 3 GB iPads.
     static func keepLargestIsland(label: UInt8, labels map: LabelMap, record rec: inout EditRecord) {
         let d = map.dims
         let count = d.x * d.y * d.z
         let sy = d.x, sz = d.x * d.y
-        var component = [Int32](repeating: 0, count: count)
-        var bestComponent: Int32 = 0
-        var bestSize = 0
+        // 0 = not visited, 1 = visited, 2 = part of the largest island.
+        var mark = [UInt8](repeating: 0, count: count)
         map.data.withUnsafeMutableBufferPointer { lab in
-            component.withUnsafeMutableBufferPointer { comp in
-                var stack = [Int]()
-                var next: Int32 = 0
-                for start in 0..<count where lab[start] == label && comp[start] == 0 {
-                    next += 1
+            mark.withUnsafeMutableBufferPointer { mk in
+                var stack = [Int32]()
+                /// Floods the island containing `start`, setting `value`; returns its size.
+                func flood(_ start: Int, _ value: UInt8) -> Int {
                     var size = 0
-                    comp[start] = next
-                    stack.append(start)
-                    while let idx = stack.popLast() {
+                    mk[start] = value
+                    stack.append(Int32(start))
+                    while let top = stack.popLast() {
+                        let idx = Int(top)
                         size += 1
                         let k = idx / sz, rem = idx - k * sz, j = rem / sy, i = rem - j * sy
                         @inline(__always) func visit(_ n: Int) {
-                            if lab[n] == label && comp[n] == 0 { comp[n] = next; stack.append(n) }
+                            if lab[n] == label && mk[n] != value { mk[n] = value; stack.append(Int32(n)) }
                         }
                         if i > 0 { visit(idx - 1) }
                         if i < d.x - 1 { visit(idx + 1) }
@@ -279,9 +279,16 @@ enum SegmentEditor {
                         if k > 0 { visit(idx - sz) }
                         if k < d.z - 1 { visit(idx + sz) }
                     }
-                    if size > bestSize { bestSize = size; bestComponent = next }
+                    return size
                 }
-                for idx in 0..<count where lab[idx] == label && comp[idx] != bestComponent {
+                var bestSeed = -1, bestSize = 0
+                for start in 0..<count where lab[start] == label && mk[start] == 0 {
+                    let size = flood(start, 1)
+                    if size > bestSize { bestSize = size; bestSeed = start }
+                }
+                guard bestSeed >= 0 else { return }
+                _ = flood(bestSeed, 2)
+                for idx in 0..<count where lab[idx] == label && mk[idx] != 2 {
                     lab[idx] = 0
                     rec.record(idx, old: label, new: 0)
                 }

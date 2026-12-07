@@ -600,9 +600,9 @@ final class AppState {
         guard !rec.isEmpty else { return }
         undoStack.append(rec)
         redoStack.removeAll()
-        // Keep undo memory bounded (~300 MB).
+        // Keep undo memory bounded (scaled to the device's RAM).
         var total = undoStack.reduce(0) { $0 + $1.byteCost }
-        while total > 300_000_000 && undoStack.count > 1 {
+        while total > MemoryBudget.undoBytes && undoStack.count > 1 {
             total -= undoStack.removeFirst().byteCost
         }
         undoCount = undoStack.count

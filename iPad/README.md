@@ -17,7 +17,33 @@ The app is a Swift app package (`SegPad.swiftpm`), so there is no `.xcodeproj`.
 - **Directly on the iPad:** copy `SegPad.swiftpm` to the iPad (for example via
   iCloud Drive) and open it in the Swift Playgrounds app, then tap Run.
 
-Requires iPadOS 18 or later. Designed for iPad Pro (M1) with Apple Pencil 2.
+Requires iPadOS 18 or later. Designed for iPad Pro (M1) with Apple Pencil 2,
+and also runs on older iPads with iPadOS 18 (for example iPad 8th generation,
+A12, 3 GB RAM, Apple Pencil 1st generation).
+
+### Older iPads (3 GB RAM)
+
+- The app checks free memory before opening an image and explains when an
+  image is too large instead of being closed by iPadOS. Roughly, a 3 GB iPad
+  handles a 512×512×300 CT comfortably; crop or downsample bigger images.
+- Undo history is capped to about 8% of the device's RAM.
+- Apple Pencil 1st generation has no double tap or hover: use the Erase tool
+  button instead of double tap. Without a Pencil, turn on *Settings › Finger
+  draws*.
+
+### Installing on an iPad over USB (Mac)
+
+1. On the iPad: *Settings › Privacy & Security › Developer Mode* → on (the
+   iPad restarts). This entry appears after the iPad has been connected to
+   Xcode once.
+2. Connect the iPad by USB, unlock it and tap *Trust*.
+3. Open `iPad/SegPad.swiftpm` in Xcode, select the iPad as the run
+   destination, pick your team in *Signing & Capabilities* (a free Apple ID
+   works; the app then has to be re-installed every 7 days), and Run.
+4. First launch only: on the iPad, *Settings › General › VPN & Device
+   Management* → trust your developer certificate.
+
+Without a Mac, open `SegPad.swiftpm` in Swift Playgrounds on the iPad instead.
 
 ## Workflow
 

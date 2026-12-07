@@ -2,6 +2,36 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 import Accelerate
+import os
+
+/// Keeps big volumes from getting the app killed on iPads with less RAM
+/// (e.g. 3 GB on iPad 8th generation), where iOS allows an app ~1.4 GB.
+enum MemoryBudget {
+    /// Steady-state bytes per voxel: Float32 image + Float16 GPU copy + label map + GPU labels,
+    /// plus headroom for editing scratch and undo.
+    static let bytesPerVoxel = 4 + 2 + 1 + 1 + 2
+
+    static var available: Int {
+        let a = Int(os_proc_available_memory())
+        // 0 means unknown (e.g. simulator): fall back to half of physical memory.
+        return a > 0 ? a : Int(ProcessInfo.processInfo.physicalMemory / 2)
+    }
+
+    static var isLowMemoryDevice: Bool { ProcessInfo.processInfo.physicalMemory < 5_000_000_000 }
+
+    /// Undo history limit: ~8% of RAM (≈240 MB on 3 GB, 300 MB cap on bigger iPads).
+    static var undoBytes: Int { min(300_000_000, Int(ProcessInfo.processInfo.physicalMemory / 12)) }
+
+    static func check(voxelCount: Int) throws {
+        let needed = voxelCount * bytesPerVoxel
+        if needed > Int(Double(available) * 0.9) {
+            let mb = { (b: Int) in "\(b / 1_000_000) MB" }
+            throw NiftiError.geometryMismatch(
+                "This image needs about \(mb(needed)) of memory, but this iPad only has \(mb(available)) free for the app. "
+                + "Please use a cropped or downsampled image.")
+        }
+    }
+}
 
 struct LoadedSegmentation: @unchecked Sendable {
     var labels: [UInt8]
@@ -50,6 +80,7 @@ enum Loader {
         guard header.nx <= 2048, header.ny <= 2048, header.nz <= 2048 else {
             throw NiftiError.geometryMismatch("Images larger than 2048 voxels along an axis are not supported.")
         }
+        try MemoryBudget.check(voxelCount: header.voxelCount)
         let voxels = try NIfTI.voxelsAsFloat(data, header: header)
         return ImageVolume(name: displayName(url), header: header, voxels: voxels)
     }
