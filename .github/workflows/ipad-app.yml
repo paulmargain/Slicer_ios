@@ -1,0 +1,35 @@
+name: iPad app (Build)
+
+on:
+  pull_request:
+    paths:
+      - "iPad/**"
+      - ".github/workflows/ipad-app.yml"
+  push:
+    branches:
+      - "main"
+    paths:
+      - "iPad/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ipad-app:
+    name: Build SegPad (iPadOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build for the iPad simulator
+        working-directory: iPad/SegPad.swiftpm
+        run: |
+          xcodebuild build \
+            -scheme SegPad \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO
