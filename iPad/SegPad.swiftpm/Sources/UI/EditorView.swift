@@ -22,7 +22,7 @@ struct EditorView: View {
         .background(Color.black.ignoresSafeArea())
         .background(keyboardShortcuts)
         .confirmationDialog("Close without saving?", isPresented: $confirmClose, titleVisibility: .visible) {
-            Button("Save first") { state.save() }
+            Button("Save and close") { if state.save() { state.closeVolume() } }
             Button("Close without saving", role: .destructive) { state.closeVolume() }
         } message: {
             Text("The segmentation has unsaved changes.")
@@ -31,6 +31,13 @@ struct EditorView: View {
 
     private var topBar: some View {
         HStack(spacing: 14) {
+            if state.currentCase != nil {
+                Button {
+                    if state.isDirty { confirmClose = true } else { state.backToCases() }
+                } label: {
+                    Label("Cases", systemImage: "chevron.left").font(.body.weight(.semibold))
+                }
+            }
             Menu {
                 Button { openImporter(.images) } label: { Label("Open Image…", systemImage: "photo.stack") }
                 Button { openImporter(.segmentation) } label: { Label("Open Segmentation…", systemImage: "square.stack.3d.up") }
@@ -112,13 +119,28 @@ struct EditorView: View {
                 Image(systemName: "sidebar.right")
             }
 
-            Button {
-                state.save()
-            } label: {
-                Label("Save", systemImage: "checkmark")
-                    .font(.body.weight(.semibold))
+            if state.currentCase != nil {
+                Button {
+                    state.save()
+                } label: {
+                    Label("Save", systemImage: "checkmark").font(.body.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                Button {
+                    state.saveAndNext()
+                } label: {
+                    Label("Save & Next", systemImage: "forward.fill").font(.body.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+            } else {
+                Button {
+                    state.save()
+                } label: {
+                    Label("Save", systemImage: "checkmark")
+                        .font(.body.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
             }
-            .buttonStyle(.borderedProminent)
         }
         .font(.title3)
         .padding(.horizontal, 16)

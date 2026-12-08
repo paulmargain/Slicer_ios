@@ -276,7 +276,7 @@ final class AppState {
         load(volumeURL: volumeURL, segmentationURL: segURL)
     }
 
-    func load(volumeURL: URL, segmentationURL segURL: URL?) {
+    func load(volumeURL: URL, segmentationURL segURL: URL?, saveTo: URL? = nil, caseName: String? = nil) {
         runBusy("Opening \(volumeURL.lastPathComponent)…") {
             let volume = try await Task.detached(priority: .userInitiated) {
                 try Loader.loadVolume(volumeURL)
@@ -289,9 +289,41 @@ final class AppState {
             }
             try self.install(volume: volume, url: volumeURL)
             if let seg { self.install(segmentation: seg) }
-            self.addRecent(volumeURL: volumeURL, segmentationURL: segURL)
+            if let saveTo {
+                self.segmentationURL = saveTo
+                self.currentCase = caseName
+            } else {
+                self.addRecent(volumeURL: volumeURL, segmentationURL: segURL)
+            }
         }
     }
+
+    // MARK: - Cases (On My iPad › SegPad)
+
+    var cases: [CaseItem] = []
+    /// Name of the case being edited, when opened from the case list.
+    private(set) var currentCase: String?
+
+    func refreshCases() { cases = CaseLibrary.scan() }
+
+    func openCase(_ c: CaseItem) {
+        load(volumeURL: c.imageURL, segmentationURL: c.segmentationToLoad, saveTo: c.correctedURL, caseName: c.name)
+    }
+
+    var nextCase: CaseItem? {
+        guard let cur = currentCase, let i = cases.firstIndex(where: { $0.name == cur }) else { return nil }
+        return cases[(i + 1)...].first { !$0.isCorrected } ?? cases[(i + 1)...].first
+    }
+
+    /// Saves, then opens the next case. One tap per case.
+    func saveAndNext() {
+        guard save() else { return }
+        refreshCases()
+        if let n = nextCase { openCase(n) } else { closeVolume(); showToast("All cases done") }
+    }
+
+    /// Back to the case list.
+    func backToCases() { closeVolume() }
 
     func openSegmentation(url: URL) {
         guard let volume else { open(urls: [url]); return }
@@ -325,9 +357,12 @@ final class AppState {
         isDirty = false
         segmentationURL = nil
         volumeURL = nil
+        currentCase = nil
+        refreshCases()
     }
 
     private func install(volume v: ImageVolume, url: URL) throws {
+        currentCase = nil
         guard let r = renderer else {
             throw NiftiError.geometryMismatch("Metal is not available on this device.")
         }
@@ -636,16 +671,24 @@ final class AppState {
     }
 
     /// Saves over the segmentation file that was opened (or last saved); otherwise asks where to save.
-    func save() {
-        guard let url = segmentationURL else { saveAs(); return }
-        guard let data = makeFileData(gzip: url.lastPathComponent.lowercased().hasSuffix(".gz")) else { return }
+    @discardableResult
+    func save() -> Bool {
+        guard let url = segmentationURL else { saveAs(); return false }
+        guard let data = makeFileData(gzip: url.lastPathComponent.lowercased().hasSuffix(".gz")) else { return false }
         do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Loader.writeData(data, to: url)
             isDirty = false
-            showToast("Saved \(url.lastPathComponent)")
+            showToast(currentCase != nil ? "Saved to corrected/\(url.lastPathComponent)" : "Saved \(url.lastPathComponent)")
+            return true
         } catch {
+            if currentCase != nil {
+                errorMessage = "Could not save: \(error.localizedDescription)"
+                return false
+            }
             // The original location may be read-only: fall back to "Save As".
             saveAs()
+            return false
         }
     }
 

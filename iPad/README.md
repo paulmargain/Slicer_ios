@@ -56,6 +56,22 @@ Without a Mac, open `SegPad.swiftpm` in Swift Playgrounds on the iPad instead.
 3. Tap **Save** (✓). If the segmentation came from a file, it is overwritten in
    place; otherwise you choose where to save it (`<image>_seg.nii.gz`).
 
+## Correcting many cases
+
+Put the data in the app's own folder, *On My iPad › SegPad* (with the iPad
+plugged into a Mac: Finder › the iPad › *Files* tab › drag onto SegPad):
+
+```
+images/<case>_0000.nii.gz   image (nnU-Net names are matched; plain <case>.nii.gz works too)
+pred/<case>.nii.gz          prediction to correct (optional)
+corrected/<case>.nii.gz     written by SegPad
+```
+
+The app then opens on a **Cases** page: tap a case (or *Next to correct*),
+fix the segmentation, and tap **Save & Next**. Saving writes
+`corrected/<case>.nii.gz` (the prediction is never overwritten), and a corrected
+case reopens from its saved version. Ticks show which cases are done.
+
 ## Gestures
 
 | Input | Action |

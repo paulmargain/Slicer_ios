@@ -85,8 +85,21 @@ struct ContentView: View {
 struct StartView: View {
     @Bindable var state: AppState
     let openImporter: (ImportKind) -> Void
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
+        Group {
+            if state.cases.isEmpty {
+                welcome
+            } else {
+                CaseListView(state: state, openImporter: openImporter)
+            }
+        }
+        .onAppear { state.refreshCases() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { state.refreshCases() } }
+    }
+
+    private var welcome: some View {
         VStack(spacing: 28) {
             Spacer()
             VStack(spacing: 8) {
@@ -110,7 +123,8 @@ struct StartView: View {
             .controlSize(.large)
             .keyboardShortcut("o", modifiers: .command)
 
-            Text("Tip: select the image and its segmentation together (.nii or .nii.gz) to open both at once.")
+            Text("Tip: select the image and its segmentation together (.nii or .nii.gz) to open both at once. "
+                 + "Or put files in On My iPad › SegPad (folders images/ and pred/) to get a case list here.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -149,6 +163,80 @@ struct StartView: View {
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(white: 0.06).ignoresSafeArea())
+    }
+}
+
+/// Data loading page: every case found in On My iPad › SegPad, one tap to open.
+struct CaseListView: View {
+    @Bindable var state: AppState
+    let openImporter: (ImportKind) -> Void
+    @State private var filter = ""
+
+    private var shown: [CaseItem] {
+        filter.isEmpty ? state.cases : state.cases.filter { $0.name.localizedCaseInsensitiveContains(filter) }
+    }
+
+    var body: some View {
+        let done = state.cases.filter(\.isCorrected).count
+        VStack(spacing: 0) {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Cases").font(.largeTitle.bold())
+                    Text("\(done) of \(state.cases.count) corrected · On My iPad › SegPad")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let next = state.cases.first(where: { !$0.isCorrected }) {
+                    Button {
+                        state.openCase(next)
+                    } label: {
+                        Label("Next to correct", systemImage: "play.fill").font(.headline)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                }
+                Menu {
+                    Button { openImporter(.images) } label: { Label("Open other file…", systemImage: "folder") }
+                    Button { state.refreshCases() } label: { Label("Refresh list", systemImage: "arrow.clockwise") }
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.title2)
+                }
+            }
+            .padding(.horizontal, 24).padding(.top, 24).padding(.bottom, 12)
+
+            ProgressView(value: Double(done), total: Double(max(state.cases.count, 1)))
+                .padding(.horizontal, 24)
+
+            TextField("Search cases", text: $filter)
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 24).padding(.vertical, 12)
+
+            List(shown) { c in
+                Button {
+                    state.openCase(c)
+                } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: c.isCorrected ? "checkmark.circle.fill" : "circle")
+                            .font(.title2)
+                            .foregroundStyle(c.isCorrected ? Color.green : Color.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(c.name).font(.body.weight(.medium))
+                            Text(c.isCorrected ? "Corrected: opens your saved version"
+                                 : (c.predictionURL != nil ? "Prediction: \(c.predictionURL!.lastPathComponent)" : "No prediction: starts empty"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .listStyle(.plain)
+            .refreshable { state.refreshCases() }
+        }
         .background(Color(white: 0.06).ignoresSafeArea())
     }
 }
