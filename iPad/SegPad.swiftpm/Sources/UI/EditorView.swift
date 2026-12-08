@@ -236,6 +236,18 @@ struct SlicePane: View {
                     .padding(.bottom, 4)
             }
 
+            // In finger mode one finger draws, so give big buttons to step through slices.
+            if state.fingerDraws {
+                VStack(spacing: 14) {
+                    Spacer()
+                    SliceStepButton(systemImage: "chevron.up") { state.scroll(orientation, by: 1) }
+                    SliceStepButton(systemImage: "chevron.down") { state.scroll(orientation, by: -1) }
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.trailing, 10)
+            }
+
             if state.isAdjustingWindow {
                 Text("W \(Int(state.windowWidth))   L \(Int(state.windowLevel))")
                     .font(.callout.monospacedDigit().weight(.semibold))
@@ -300,5 +312,35 @@ struct SliceScrubber: View {
                 state.jump(orientation, toFraction: Double((g.location.x - 8) / max(geo.size.width - 16, 1)))
             })
         }
+    }
+}
+
+/// A large previous/next slice button. Tap for one slice; hold to keep moving.
+struct SliceStepButton: View {
+    let systemImage: String
+    let action: () -> Void
+    @State private var repeatTask: Task<Void, Never>?
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 30, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 72, height: 72)
+            .background(.black.opacity(0.5), in: Circle())
+            .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 1.5))
+            .contentShape(Circle())
+            .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, perform: {}, onPressingChanged: { pressing in
+                repeatTask?.cancel()
+                guard pressing else { return }
+                action()
+                repeatTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(400))
+                    while !Task.isCancelled {
+                        action()
+                        try? await Task.sleep(for: .milliseconds(70))
+                    }
+                }
+            })
+            .accessibilityAddTraits(.isButton)
     }
 }

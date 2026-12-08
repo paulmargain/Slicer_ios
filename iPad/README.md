@@ -71,7 +71,11 @@ Without a Mac, open `SegPad.swiftpm` in Swift Playgrounds on the iPad instead.
 | View name (top-left) | Make that view the large one |
 
 No Pencil? Turn on **Settings › Finger draws**; then one finger draws, two
-fingers zoom and pan, and the bottom slider scrolls.
+fingers zoom and pan, and large ▲/▼ buttons on each view step through slices
+(hold to keep moving). The bottom slider still jumps anywhere.
+
+The app has its own *On My iPad › SegPad* folder: with the iPad plugged into
+a Mac, drag NIfTI files onto SegPad in Finder's *Files* tab for the iPad.
 
 Magic Keyboard: ↑/↓ slices, ⌘Z / ⇧⌘Z undo/redo, ⌘S save, ⇧⌘S save as,
 ⌘O open, ⌘1–⌘5 tools, Tab next segment.

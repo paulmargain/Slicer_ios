@@ -29,7 +29,9 @@ let package = Package(
                 .landscapeRight,
                 .landscapeLeft,
                 .portraitUpsideDown
-            ]
+            ],
+            // Shows an "On My iPad › SegPad" folder in Files and in Finder's file sharing.
+            additionalInfoPlistContentFilePath: "AppInfo.plist"
         )
     ],
     targets: [
