@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import simd
 import SwiftUI
 
 enum SliceOrientation: Int, CaseIterable, Identifiable, Hashable {
@@ -111,6 +112,52 @@ struct SliceMapping {
         let a = hFlip ? width - 1 - h : h
         let b = vFlip ? height - 1 - v : v
         return CGPoint(x: Double(a) + 0.5, y: Double(b) + 0.5)
+    }
+
+    /// Continuous voxel coordinate (voxel centers at whole numbers) of a plane point on a slice.
+    func voxelPoint(a: Double, b: Double, slice: Double) -> SIMD3<Double> {
+        var p = SIMD3<Double>(0, 0, 0)
+        p[hAxis] = hFlip ? Double(width) - a - 0.5 : a - 0.5
+        p[vAxis] = vFlip ? Double(height) - b - 0.5 : b - 0.5
+        p[nAxis] = slice
+        return p
+    }
+
+    /// Inverse of `voxelPoint`: plane point and (fractional) slice index of a continuous voxel coordinate.
+    func planePoint(voxel p: SIMD3<Double>) -> (point: CGPoint, slice: Double) {
+        let h = p[hAxis], v = p[vAxis]
+        let a = hFlip ? Double(width) - h - 0.5 : h + 0.5
+        let b = vFlip ? Double(height) - v - 0.5 : v + 0.5
+        return (CGPoint(x: a, y: b), p[nAxis])
+    }
+
+    /// The plane in which a volume was acquired: the one across its thickest voxel axis.
+    /// Falls back to `hint` (from the file name) or axial for near-isotropic volumes.
+    static func nativeOrientation(of volume: ImageVolume, hint: SliceOrientation?) -> SliceOrientation {
+        let s = volume.spacing
+        let sorted = [0, 1, 2].sorted { s[$0] > s[$1] }
+        if s[sorted[0]] > 1.2 * s[sorted[1]] {
+            let thick = sorted[0]
+            if let world = volume.axes.voxelAxis.firstIndex(of: thick),
+               let o = SliceOrientation.allCases.first(where: { $0.normalAxis == world }) {
+                return o
+            }
+        }
+        return hint ?? .axial
+    }
+}
+
+extension ImageVolume {
+    /// World (RAS, mm) position of a continuous voxel coordinate.
+    func world(_ v: SIMD3<Double>) -> SIMD3<Double> {
+        let r = ijkToRAS * SIMD4(v.x, v.y, v.z, 1)
+        return SIMD3(r.x, r.y, r.z)
+    }
+
+    /// Continuous voxel coordinate of a world (RAS, mm) position.
+    func voxel(world w: SIMD3<Double>) -> SIMD3<Double> {
+        let r = ijkToRAS.inverse * SIMD4(w.x, w.y, w.z, 1)
+        return SIMD3(r.x, r.y, r.z)
     }
 }
 

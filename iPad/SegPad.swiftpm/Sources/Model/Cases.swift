@@ -1,22 +1,88 @@
 import Foundation
 
-/// One image to correct, found in the app's own folder (On My iPad › SegPad).
-/// Layout (nnU-Net style names are matched automatically):
-///   images/<case>_0000.nii.gz   the image
-///   pred/<case>.nii.gz          the prediction to correct (optional)
-///   corrected/<case>.nii.gz     written by Save; reopened instead of the prediction next time
-struct CaseItem: Identifiable, Hashable {
+/// The anatomical plane a series was acquired in, read from its file name.
+enum SeriesPlane: String, Codable, CaseIterable, Comparable {
+    case axial, coronal, sagittal
+
+    var orientation: SliceOrientation {
+        switch self {
+        case .axial: return .axial
+        case .coronal: return .coronal
+        case .sagittal: return .sagittal
+        }
+    }
+
+    static func < (a: SeriesPlane, b: SeriesPlane) -> Bool {
+        allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)!
+    }
+
+    /// Matches one "_"-separated token of a file name, such as "Axial", "AX", "COR" or "Sagittal".
+    static func match(token t: String) -> SeriesPlane? {
+        let l = t.lowercased()
+        if ["ax", "axi", "tra", "trans"].contains(l) || l.contains("axial") || l.contains("transvers") { return .axial }
+        if ["cor", "coro"].contains(l) || l.contains("coronal") { return .coronal }
+        if ["sag", "sagit"].contains(l) || l.contains("sagittal") { return .sagittal }
+        return nil
+    }
+}
+
+/// One image series of a case, with its prediction and the corrected files SegPad writes.
+struct SeriesItem: Identifiable, Hashable {
     var id: String { name }
+    /// File name without extension and without nnU-Net's "_0000" suffix.
     let name: String
+    let plane: SeriesPlane?
     let imageURL: URL
     let predictionURL: URL?
+    /// corrected/<name>.nii.gz: the full label map, written on every Validate.
     let correctedURL: URL
+    /// corrected/<name>.json: which slices were validated.
+    var progressURL: URL { correctedURL.deletingLastPathComponent().appendingPathComponent(name + ".json") }
     var isCorrected: Bool
+    var validatedCount: Int
 
     /// What to load as the segmentation: the saved correction if there is one, else the prediction.
     var segmentationToLoad: URL? { isCorrected ? correctedURL : predictionURL }
 }
 
+/// One case to correct: up to three series (axial, coronal, sagittal) of the same knee and visit.
+struct CaseItem: Identifiable, Hashable {
+    var id: String { name }
+    let name: String
+    var series: [SeriesItem]
+    /// Set when the case was left with "Next case".
+    var isDone: Bool
+
+    var validatedCount: Int { series.reduce(0) { $0 + $1.validatedCount } }
+    var doneURL: URL { CaseLibrary.correctedFolder.appendingPathComponent(name + ".case.json") }
+}
+
+/// Which slices of a series were checked, saved next to the corrected label map.
+/// Slice numbers are 0-based voxel indices along `sliceAxis` (0 = i, 1 = j, 2 = k) of the NIfTI file.
+struct SeriesProgress: Codable {
+    var series: String
+    var plane: String
+    var sliceAxis: Int
+    var sliceCount: Int
+    var validatedSlices: [Int]
+    var editedSlices: [Int]
+    var updated: Date
+}
+
+struct CaseStatus: Codable {
+    var caseName: String
+    var done: Bool
+    var updated: Date
+}
+
+/// Finds cases in the app's own folder (On My iPad › SegPad).
+/// Layout (nnU-Net style names are matched automatically):
+///   images/<series>_0000.nii.gz or images/<series>.nii.gz   the images (any number of planes per case)
+///   pred/<series>.nii.gz                                    the prediction to correct (optional)
+///   corrected/<series>.nii.gz + .json                       written by SegPad
+///   labels.json                                             optional segment names (nnU-Net dataset.json works)
+/// Series of the same case share the part of the name before the plane word,
+/// e.g. MB00030_V7_L_20160809_Water_Axial_FSEfw_s4 → case MB00030_V7_L_20160809.
 enum CaseLibrary {
     static var root: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -25,17 +91,31 @@ enum CaseLibrary {
 
     private static let predictionFolders = ["pred", "preds", "prediction", "predictions", "labels", "labelsTr", "seg", "segmentations"]
     private static let skipFolders = Set(["corrected"]).union(predictionFolders)
+    /// Contrast words dropped from the end of a case name ("..._Water_Axial_..." → "...").
+    private static let contrastWords: Set<String> = ["water", "fat", "inphase", "outphase", "in", "out", "wat", "hr", "pd", "t1", "t2", "fs", "stir", "dixon"]
 
     static func isNifti(_ u: URL) -> Bool {
         let n = u.lastPathComponent.lowercased()
         return n.hasSuffix(".nii") || n.hasSuffix(".nii.gz")
     }
 
-    /// Case key: file name without extension and without nnU-Net's "_0000" channel suffix.
+    /// Series key: file name without extension and without nnU-Net's "_0000" channel suffix.
     static func key(_ u: URL, isImage: Bool) -> String {
         var n = Loader.displayName(u)
         if isImage, let r = n.range(of: #"_\d{4}$"#, options: .regularExpression) { n.removeSubrange(r) }
         return n
+    }
+
+    /// Case name and plane of a series name.
+    static func caseKey(series n: String) -> (name: String, plane: SeriesPlane?) {
+        let tokens = n.split(separator: "_").map(String.init)
+        for (i, t) in tokens.enumerated() where i > 0 {
+            guard let p = SeriesPlane.match(token: t) else { continue }
+            var pre = Array(tokens[..<i])
+            while pre.count > 1, let last = pre.last, contrastWords.contains(last.lowercased()) { pre.removeLast() }
+            return (pre.joined(separator: "_"), p)
+        }
+        return (n, nil)
     }
 
     private static func niftiFiles(in dir: URL) -> [URL] {
@@ -51,6 +131,56 @@ enum CaseLibrary {
         return items.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
     }
 
+    static func loadProgress(_ url: URL) -> SeriesProgress? {
+        guard let d = try? Data(contentsOf: url) else { return nil }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return try? dec.decode(SeriesProgress.self, from: d)
+    }
+
+    static func saveProgress(_ p: SeriesProgress, to url: URL) throws {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try enc.encode(p).write(to: url, options: .atomic)
+    }
+
+    static func setDone(_ c: CaseItem, _ done: Bool) {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try? FileManager.default.createDirectory(at: correctedFolder, withIntermediateDirectories: true)
+        try? enc.encode(CaseStatus(caseName: c.name, done: done, updated: Date())).write(to: c.doneURL, options: .atomic)
+    }
+
+    private static func isDone(_ url: URL) -> Bool {
+        guard let d = try? Data(contentsOf: url) else { return false }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return (try? dec.decode(CaseStatus.self, from: d))?.done ?? false
+    }
+
+    /// Segment names: labels.json in the app folder, either {"1": "femur os", …} or an nnU-Net dataset.json.
+    static func labelNames() -> [(value: Int, name: String)] {
+        guard let d = try? Data(contentsOf: root.appendingPathComponent("labels.json")),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [] }
+        var out: [(Int, String)] = []
+        if let labels = obj["labels"] as? [String: Any] {
+            for (name, v) in labels {
+                guard let n = (v as? Int) ?? (v as? [Int])?.first else { continue }
+                let lower = name.lowercased()
+                if n == 0 || lower == "background" || lower == "ignore" { continue }
+                out.append((n, name))
+            }
+        } else {
+            for (k, v) in obj {
+                if let n = Int(k), n != 0, let name = v as? String { out.append((n, name)) }
+            }
+        }
+        return out.sorted { $0.0 < $1.0 }
+    }
+
     static func scan() -> [CaseItem] {
         let fm = FileManager.default
         let root = self.root
@@ -61,29 +191,50 @@ enum CaseLibrary {
         for folder in subfolders(of: root) where predictionFolders.contains(folder.lastPathComponent.lowercased())
             || predictionFolders.contains(folder.lastPathComponent) {
             for f in niftiFiles(in: folder) { predictions[key(f, isImage: false)] = f }
+            for sub in subfolders(of: folder) {
+                for f in niftiFiles(in: sub) { predictions[key(f, isImage: false)] = f }
+            }
         }
         var corrected: Set<String> = []
         for f in niftiFiles(in: correctedFolder) { corrected.insert(key(f, isImage: false)) }
 
-        // Images: NIfTI files at the top level and in any other folder.
+        // Images: NIfTI files at the top level and in any other folder (and one level below).
         var images: [URL] = niftiFiles(in: root)
         for folder in subfolders(of: root) where !skipFolders.contains(folder.lastPathComponent)
             && !skipFolders.contains(folder.lastPathComponent.lowercased()) {
             images += niftiFiles(in: folder)
+            for sub in subfolders(of: folder) { images += niftiFiles(in: sub) }
         }
 
         var seen = Set<String>()
-        var result: [CaseItem] = []
+        var byCase: [String: [SeriesItem]] = [:]
         for img in images {
             let k = key(img, isImage: true)
             // A top-level file that is itself a prediction is not a case.
             if predictions[k] == img || seen.contains(k) { continue }
             seen.insert(k)
             let ext = img.lastPathComponent.lowercased().hasSuffix(".gz") ? ".nii.gz" : ".nii"
-            result.append(CaseItem(name: k, imageURL: img, predictionURL: predictions[k],
-                                   correctedURL: correctedFolder.appendingPathComponent(k + ext),
-                                   isCorrected: corrected.contains(k)))
+            let (caseName, plane) = caseKey(series: k)
+            var item = SeriesItem(name: k, plane: plane, imageURL: img, predictionURL: predictions[k],
+                                  correctedURL: correctedFolder.appendingPathComponent(k + ext),
+                                  isCorrected: corrected.contains(k), validatedCount: 0)
+            item.validatedCount = loadProgress(item.progressURL)?.validatedSlices.count ?? 0
+            byCase[caseName, default: []].append(item)
         }
-        return result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+
+        return byCase.map { name, series in
+            let sorted = series.sorted {
+                switch ($0.plane, $1.plane) {
+                case let (a?, b?) where a != b: return a < b
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                }
+            }
+            var c = CaseItem(name: name, series: sorted, isDone: false)
+            c.isDone = isDone(c.doneURL)
+            return c
+        }
+        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }

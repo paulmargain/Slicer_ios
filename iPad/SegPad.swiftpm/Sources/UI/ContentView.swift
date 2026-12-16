@@ -107,7 +107,7 @@ struct StartView: View {
                     .font(.system(size: 64, weight: .light))
                     .foregroundStyle(.tint)
                 Text("SegPad").font(.largeTitle.bold())
-                Text("Segment NIfTI images with Apple Pencil")
+                Text("Correct NIfTI segmentations with Apple Pencil")
                     .foregroundStyle(.secondary)
             }
 
@@ -124,7 +124,8 @@ struct StartView: View {
             .keyboardShortcut("o", modifiers: .command)
 
             Text("Tip: select the image and its segmentation together (.nii or .nii.gz) to open both at once. "
-                 + "Or put files in On My iPad › SegPad (folders images/ and pred/) to get a case list here.")
+                 + "Or put files in On My iPad › SegPad (folders images/ and pred/) to get a case list here. "
+                 + "Axial, coronal and sagittal series of the same case open side by side.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -178,16 +179,17 @@ struct CaseListView: View {
     }
 
     var body: some View {
-        let done = state.cases.filter(\.isCorrected).count
+        let done = state.cases.filter(\.isDone).count
+        let slices = state.cases.reduce(0) { $0 + $1.validatedCount }
         VStack(spacing: 0) {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Cases").font(.largeTitle.bold())
-                    Text("\(done) of \(state.cases.count) corrected · On My iPad › SegPad")
+                    Text("\(done) of \(state.cases.count) done · \(slices) slices validated · On My iPad › SegPad")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if let next = state.cases.first(where: { !$0.isCorrected }) {
+                if let next = state.cases.first(where: { !$0.isDone }) {
                     Button {
                         state.openCase(next)
                     } label: {
@@ -217,14 +219,26 @@ struct CaseListView: View {
                     state.openCase(c)
                 } label: {
                     HStack(spacing: 14) {
-                        Image(systemName: c.isCorrected ? "checkmark.circle.fill" : "circle")
+                        Image(systemName: c.isDone ? "checkmark.circle.fill" : (c.validatedCount > 0 ? "circle.lefthalf.filled" : "circle"))
                             .font(.title2)
-                            .foregroundStyle(c.isCorrected ? Color.green : Color.secondary)
-                        VStack(alignment: .leading, spacing: 2) {
+                            .foregroundStyle(c.isDone ? Color.green : (c.validatedCount > 0 ? Color.orange : Color.secondary))
+                        VStack(alignment: .leading, spacing: 4) {
                             Text(c.name).font(.body.weight(.medium))
-                            Text(c.isCorrected ? "Corrected: opens your saved version"
-                                 : (c.predictionURL != nil ? "Prediction: \(c.predictionURL!.lastPathComponent)" : "No prediction: starts empty"))
-                                .font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                ForEach(c.series) { s in
+                                    HStack(spacing: 4) {
+                                        Circle().fill(s.plane?.orientation.tint ?? .gray).frame(width: 7, height: 7)
+                                        Text(s.plane?.rawValue.capitalized ?? s.name)
+                                        if s.validatedCount > 0 {
+                                            Text("\(s.validatedCount)✓").foregroundStyle(.green)
+                                        } else if s.predictionURL == nil && !s.isCorrected {
+                                            Text("no pred").foregroundStyle(.orange)
+                                        }
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                }
+                            }
                         }
                         Spacer()
                         Image(systemName: "chevron.right").foregroundStyle(.tertiary)

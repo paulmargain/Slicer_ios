@@ -2,18 +2,19 @@ import UIKit
 import MetalKit
 import SwiftUI
 
-/// One slice view. Input model (designed for Pencil + fingers, no mode switches):
-/// - Apple Pencil: the active tool (paint, draw, erase, fill…), pressure-sensitive.
+/// One series view. Input model (Apple Pencil edits, fingers never do):
+/// - Apple Pencil: the active tool (paint, draw, erase, fill), pressure-sensitive.
 /// - One finger drag up/down: scroll slices.
 /// - Touch and hold, then drag: window/level (left/right = width, up/down = level).
 /// - Two fingers: pinch to zoom, drag to pan.
-/// - Tap: move the crosshair here (the other views follow). Double tap: maximise/restore.
+/// - Tap: move the linked cursor here (the other series jump to the same place). Double tap: maximise/restore.
 /// - Pencil double tap: toggle eraser.
 final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteractionDelegate {
-    let orientation: SliceOrientation
+    let paneIndex: Int
     private weak var state: AppState?
 
     private let crosshairLayer = CAShapeLayer()
+    private let referenceLayers = [CAShapeLayer(), CAShapeLayer()]
     private let brushLayer = CAShapeLayer()
     private let lassoLayer = CAShapeLayer()
 
@@ -29,10 +30,10 @@ final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteract
     private var tap: UITapGestureRecognizer!
     private var doubleTap: UITapGestureRecognizer!
 
-    init(state: AppState, orientation: SliceOrientation) {
+    init(state: AppState, paneIndex: Int) {
         self.state = state
-        self.orientation = orientation
-        super.init(frame: .zero, device: state.renderer?.device)
+        self.paneIndex = paneIndex
+        super.init(frame: .zero, device: state.pane(paneIndex)?.renderer.device ?? MTLCreateSystemDefaultDevice())
         enableSetNeedsDisplay = true
         isPaused = true
         framebufferOnly = true
@@ -42,13 +43,14 @@ final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteract
         isMultipleTouchEnabled = true
         backgroundColor = .black
 
-        for l in [crosshairLayer, lassoLayer, brushLayer] {
+        for l in referenceLayers + [crosshairLayer, lassoLayer, brushLayer] {
             l.fillColor = nil
             l.lineWidth = 1
             layer.addSublayer(l)
         }
-        crosshairLayer.strokeColor = UIColor(orientation.tint).withAlphaComponent(0.55).cgColor
-        crosshairLayer.lineDashPattern = [6, 4]
+        crosshairLayer.strokeColor = UIColor.white.withAlphaComponent(0.6).cgColor
+        crosshairLayer.lineWidth = 1.5
+        for l in referenceLayers { l.lineDashPattern = [6, 4]; l.lineWidth = 1.2 }
         brushLayer.strokeColor = UIColor.white.withAlphaComponent(0.9).cgColor
         brushLayer.lineWidth = 1.5
         lassoLayer.strokeColor = UIColor.systemYellow.cgColor
@@ -72,15 +74,16 @@ final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteract
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        for l in [crosshairLayer, lassoLayer, brushLayer] { l.frame = bounds }
+        for l in referenceLayers + [crosshairLayer, lassoLayer, brushLayer] { l.frame = bounds }
         setNeedsDisplay()
     }
 
-    private var mapping: SliceMapping? { state?.mapping(for: orientation) }
+    private var pane: SeriesPane? { state?.pane(paneIndex) }
+    private var mapping: SliceMapping? { pane?.mapping }
 
     private var imageRect: CGRect {
-        guard let s = state, let m = mapping else { return .zero }
-        return s.viewport(for: orientation).imageRect(in: bounds.size, mapping: m)
+        guard let p = pane else { return .zero }
+        return p.viewport.imageRect(in: bounds.size, mapping: p.mapping)
     }
 
     /// Screen point → plane coordinates (voxel units, screen aligned).
@@ -108,25 +111,39 @@ final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteract
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        guard let s = state, let m = mapping else {
+        guard let s = state, pane != nil else {
             crosshairLayer.path = nil; brushLayer.path = nil; lassoLayer.path = nil
+            for l in referenceLayers { l.path = nil }
             return
         }
-        if s.showCrosshair {
-            let c = screen(m.plane(of: s.cursor))
-            let r = imageRect
+        if s.showCrosshair, let q = s.cursorPoint(in: paneIndex) {
+            let c = screen(q)
             let path = UIBezierPath()
-            let gap: CGFloat = 14
-            path.move(to: CGPoint(x: r.minX, y: c.y)); path.addLine(to: CGPoint(x: c.x - gap, y: c.y))
-            path.move(to: CGPoint(x: c.x + gap, y: c.y)); path.addLine(to: CGPoint(x: r.maxX, y: c.y))
-            path.move(to: CGPoint(x: c.x, y: r.minY)); path.addLine(to: CGPoint(x: c.x, y: c.y - gap))
-            path.move(to: CGPoint(x: c.x, y: c.y + gap)); path.addLine(to: CGPoint(x: c.x, y: r.maxY))
+            let gap: CGFloat = 6, len: CGFloat = 16
+            path.move(to: CGPoint(x: c.x - gap - len, y: c.y)); path.addLine(to: CGPoint(x: c.x - gap, y: c.y))
+            path.move(to: CGPoint(x: c.x + gap, y: c.y)); path.addLine(to: CGPoint(x: c.x + gap + len, y: c.y))
+            path.move(to: CGPoint(x: c.x, y: c.y - gap - len)); path.addLine(to: CGPoint(x: c.x, y: c.y - gap))
+            path.move(to: CGPoint(x: c.x, y: c.y + gap)); path.addLine(to: CGPoint(x: c.x, y: c.y + gap + len))
             crosshairLayer.path = path.cgPath
         } else {
             crosshairLayer.path = nil
         }
 
-        if s.lassoOrientation == orientation, s.lassoPoints.count > 1 {
+        // Where the other series' current slices cut this one.
+        let others = s.panes.map(\.id).filter { $0 != paneIndex }
+        for (k, l) in referenceLayers.enumerated() {
+            if s.showReferenceLines, k < others.count, let other = s.pane(others[k]),
+               let (a, b) = s.referenceLine(in: paneIndex, from: other.id) {
+                let path = UIBezierPath()
+                path.move(to: screen(a)); path.addLine(to: screen(b))
+                l.path = path.cgPath
+                l.strokeColor = UIColor(other.tint).withAlphaComponent(0.7).cgColor
+            } else {
+                l.path = nil
+            }
+        }
+
+        if s.lassoPane == paneIndex, s.lassoPoints.count > 1 {
             let path = UIBezierPath()
             path.move(to: screen(s.lassoPoints[0]))
             for q in s.lassoPoints.dropFirst() { path.addLine(to: screen(q)) }
@@ -139,7 +156,7 @@ final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteract
 
     private func updateBrush() {
         guard let s = state, let p = hoverPoint,
-              s.tool == .paint || s.tool == .erase || s.tool == .threshold else {
+              s.tool == .paint || s.tool == .erase else {
             brushLayer.path = nil
             return
         }
@@ -150,11 +167,9 @@ final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteract
 
     private var lastForce: CGFloat?
 
-    // MARK: Pencil (and finger, when "finger draws" is on)
+    // MARK: Pencil
 
-    private func isDrawingTouch(_ t: UITouch) -> Bool {
-        t.type == .pencil || (state?.fingerDraws == true && t.type == .direct)
-    }
+    private func isDrawingTouch(_ t: UITouch) -> Bool { t.type == .pencil }
 
     private func force(_ t: UITouch) -> CGFloat? {
         guard t.type == .pencil, t.maximumPossibleForce > 0 else { return nil }
@@ -168,7 +183,7 @@ final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteract
         activeTouch = t
         lastForce = force(t)
         hoverPoint = t.location(in: self)
-        s.beginStroke(orientation, at: q, force: lastForce)
+        s.beginStroke(paneIndex, at: q, force: lastForce)
         refreshOverlays()
     }
 
@@ -242,17 +257,15 @@ final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteract
     }
 
     override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-        let fingerDraws = state?.fingerDraws ?? false
         // A resting palm must not scroll or zoom while the Pencil is drawing.
-        if let t = activeTouch, t.type == .pencil { return false }
-        if g === scrollPan { return windowStart == nil && !fingerDraws }
-        if g === windowPress || g === tap || g === doubleTap { return !fingerDraws }
+        if activeTouch != nil { return false }
+        if g === scrollPan { return windowStart == nil }
         return true
     }
 
     @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
-        guard let s = state, g.state == .began || g.state == .changed else { return }
-        let vp = s.viewport(for: orientation)
+        guard let p = pane, g.state == .began || g.state == .changed else { return }
+        let vp = p.viewport
         let loc = g.location(in: self)
         let newZoom = min(max(vp.zoom * g.scale, 0.5), 60)
         let f = newZoom / vp.zoom
@@ -266,10 +279,10 @@ final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteract
     }
 
     @objc private func handleTwoFingerPan(_ g: UIPanGestureRecognizer) {
-        guard let s = state, g.state == .began || g.state == .changed else { return }
+        guard let p = pane, g.state == .began || g.state == .changed else { return }
         let t = g.translation(in: self)
         g.setTranslation(.zero, in: self)
-        let vp = s.viewport(for: orientation)
+        let vp = p.viewport
         vp.pan.x += t.x
         vp.pan.y += t.y
         setNeedsDisplay()
@@ -289,7 +302,7 @@ final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteract
             let steps = Int(scrollRemainder / perSlice)
             if steps != 0 {
                 scrollRemainder -= CGFloat(steps) * perSlice
-                s.scroll(orientation, by: steps)
+                s.scroll(paneIndex, by: steps)
             }
         default:
             break
@@ -297,31 +310,31 @@ final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteract
     }
 
     @objc private func handleWindow(_ g: UILongPressGestureRecognizer) {
-        guard let s = state else { return }
+        guard let s = state, let pn = pane else { return }
         let p = g.location(in: self)
         switch g.state {
         case .began:
-            windowStart = (s.windowWidth, s.windowLevel, p)
-            s.isAdjustingWindow = true
+            windowStart = (pn.windowWidth, pn.windowLevel, p)
+            s.adjustingWindowPane = paneIndex
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         case .changed:
             guard let w0 = windowStart else { return }
-            let k = s.windowSensitivity
-            s.setWindow(width: w0.width + Float(p.x - w0.point.x) * k * 2,
+            let k = s.windowSensitivity(paneIndex)
+            s.setWindow(paneIndex, width: w0.width + Float(p.x - w0.point.x) * k * 2,
                         level: w0.level - Float(p.y - w0.point.y) * k)
         default:
             windowStart = nil
-            s.isAdjustingWindow = false
+            s.adjustingWindowPane = nil
         }
     }
 
     @objc private func handleTap(_ g: UITapGestureRecognizer) {
         guard let s = state, let q = plane(g.location(in: self)) else { return }
-        s.setCursor(orientation, plane: q)
+        s.setCursor(paneIndex, plane: q)
     }
 
     @objc private func handleDoubleTap(_ g: UITapGestureRecognizer) {
-        state?.toggleMaximize(orientation)
+        state?.toggleMaximize(paneIndex)
     }
 
     @objc private func handleHover(_ g: UIHoverGestureRecognizer) {
@@ -341,10 +354,10 @@ final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteract
 /// SwiftUI wrapper.
 struct SliceViewRepresentable: UIViewRepresentable {
     let state: AppState
-    let orientation: SliceOrientation
+    let paneIndex: Int
 
     func makeUIView(context: Context) -> SliceMTKView {
-        SliceMTKView(state: state, orientation: orientation)
+        SliceMTKView(state: state, paneIndex: paneIndex)
     }
 
     func updateUIView(_ view: SliceMTKView, context: Context) {

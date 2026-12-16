@@ -4,7 +4,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 enum Tool: String, CaseIterable, Identifiable {
-    case paint, draw, erase, fill, threshold
+    case paint, draw, erase, fill
 
     var id: String { rawValue }
 
@@ -14,7 +14,6 @@ enum Tool: String, CaseIterable, Identifiable {
         case .draw: return "Draw"
         case .erase: return "Erase"
         case .fill: return "Fill"
-        case .threshold: return "Threshold"
         }
     }
 
@@ -24,7 +23,6 @@ enum Tool: String, CaseIterable, Identifiable {
         case .draw: return "lasso"
         case .erase: return "eraser.fill"
         case .fill: return "drop.fill"
-        case .threshold: return "slider.horizontal.below.square.filled.and.square"
         }
     }
 
@@ -33,8 +31,7 @@ enum Tool: String, CaseIterable, Identifiable {
         case .paint: return "Pencil paints. Press harder for a bigger brush."
         case .draw: return "Trace an outline with the Pencil; lifting fills it."
         case .erase: return "Pencil erases the selected segment."
-        case .fill: return "Tap with the Pencil to fill a connected region of similar intensity."
-        case .threshold: return "Pick a range, then Apply. The Pencil paints only inside the range."
+        case .fill: return "Tap with the Pencil to fill a connected region of similar intensity on this slice."
         }
     }
 }
@@ -46,8 +43,8 @@ enum ViewLayout: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .onePlusTwo: return "1 + 2"
-        case .threeColumns: return "3 side by side"
+        case .onePlusTwo: return "1 large + 2 small"
+        case .threeColumns: return "All side by side"
         case .single: return "Single view"
         }
     }
@@ -61,20 +58,63 @@ enum ViewLayout: String, CaseIterable, Identifiable {
     }
 }
 
-struct WindowPreset: Identifiable, Hashable {
-    var id: String { name }
-    var name: String
-    var window: Float
-    var level: Float
+/// One image series on screen (for example the axial acquisition of a case), with its own
+/// label map, GPU textures, slice position, contrast and validated slices.
+@MainActor
+@Observable
+final class SeriesPane: Identifiable {
+    let id: Int
+    let item: SeriesItem?
+    @ObservationIgnored let volume: ImageVolume
+    @ObservationIgnored let labelMap: LabelMap
+    @ObservationIgnored let renderer: SliceRenderer
+    @ObservationIgnored let mapping: SliceMapping
+    @ObservationIgnored let viewport = Viewport()
+    let orientation: SliceOrientation
 
-    static let ct: [WindowPreset] = [
-        WindowPreset(name: "Soft tissue", window: 400, level: 40),
-        WindowPreset(name: "Abdomen", window: 350, level: 50),
-        WindowPreset(name: "Liver", window: 160, level: 60),
-        WindowPreset(name: "Brain", window: 80, level: 40),
-        WindowPreset(name: "Lung", window: 1500, level: -600),
-        WindowPreset(name: "Bone", window: 1800, level: 400)
-    ]
+    var slice: Int
+    var windowWidth: Float
+    var windowLevel: Float
+    /// Slice indices (voxel index along mapping.nAxis) checked by the user.
+    var validated: Set<Int> = []
+    /// Slices changed with the Pencil since the case was opened, or in an earlier session.
+    var edited: Set<Int> = []
+    var isDirty = false
+    /// Where Save writes the label map (corrected/… for cases).
+    var saveURL: URL?
+
+    init(id: Int, item: SeriesItem?, volume: ImageVolume, labelMap: LabelMap, renderer: SliceRenderer,
+         orientation: SliceOrientation) {
+        self.id = id
+        self.item = item
+        self.volume = volume
+        self.labelMap = labelMap
+        self.renderer = renderer
+        self.orientation = orientation
+        self.mapping = SliceMapping(orientation: orientation, volume: volume)
+        self.slice = mapping.depth / 2
+        self.windowWidth = volume.autoWindow
+        self.windowLevel = volume.autoLevel
+    }
+
+    var title: String { item?.plane?.rawValue.capitalized ?? orientation.title }
+    var tint: Color { orientation.tint }
+    var depth: Int { mapping.depth }
+    var isValidated: Bool { validated.contains(slice) }
+
+    /// Slice number shown to the user (1-based, counting from the inferior/posterior/right side).
+    func displayNumber(_ s: Int) -> Int { mapping.nSign > 0 ? s + 1 : mapping.depth - s }
+    var displaySlice: (Int, Int) { (displayNumber(slice), mapping.depth) }
+    /// Display position (0…1) of a slice index, for marks on the scrubber.
+    func displayFraction(_ s: Int) -> Double {
+        mapping.depth > 1 ? Double(displayNumber(s) - 1) / Double(mapping.depth - 1) : 0
+    }
+
+    var progress: SeriesProgress {
+        SeriesProgress(series: item?.name ?? volume.name, plane: (item?.plane?.rawValue ?? orientation.title.lowercased()),
+                       sliceAxis: mapping.nAxis, sliceCount: mapping.depth,
+                       validatedSlices: validated.sorted(), editedSlices: edited.sorted(), updated: Date())
+    }
 }
 
 /// Everything the app shows and edits. SwiftUI observes the simple values;
@@ -83,73 +123,67 @@ struct WindowPreset: Identifiable, Hashable {
 @Observable
 final class AppState {
     // Data
-    private(set) var volume: ImageVolume?
+    private(set) var panes: [SeriesPane] = []
     var segments: [Segment] = []
     var selectedSegmentID: Segment.ID?
-    @ObservationIgnored private(set) var labelMap: LabelMap?
 
     // Display
-    var windowWidth: Float = 400
-    var windowLevel: Float = 40
-    var cursor = SIMD3<Int>(0, 0, 0)
     var layout: ViewLayout = .onePlusTwo
-    var primary: SliceOrientation = .axial
-    var maximized: SliceOrientation?
+    /// Index of the large pane (and the one keyboard shortcuts and side-panel actions act on).
+    var primary = 0
+    var maximized: Int?
     var showCrosshair = true
+    var showReferenceLines = true
     var smoothImage = true
     var showOutline = true
     var fillOpacity: Float = 0.45
     var showPanel = true
-    var isAdjustingWindow = false
+    var adjustingWindowPane: Int?
+    /// Linked position (world RAS, mm) set by a finger tap; every pane jumps to it.
+    @ObservationIgnored private(set) var worldCursor: SIMD3<Double>?
 
     // Tools
     private(set) var tool: Tool = .paint
     @ObservationIgnored private var previousTool: Tool = .paint
-    var brushRadiusMM: Double = 4
+    var brushRadiusMM: Double = 2
     var pressureSizing = true
-    var sphereBrush = false
     var overwriteOthers = true
-    var useRangeAsMask = false
-    var thresholdLow: Float = 0
-    var thresholdHigh: Float = 1
     var fillTolerance: Double = 0.12
-    var fill3D = false
-    var fingerDraws = false
 
     // Status
     var isBusy = false
     var busyMessage = ""
     var errorMessage: String?
     var toast: String?
-    private(set) var isDirty = false
     private(set) var undoCount = 0
     private(set) var redoCount = 0
     var recents: [RecentItem] = RecentStore.load()
-    private(set) var segmentationURL: URL?
     @ObservationIgnored private var volumeURL: URL?
 
-    // Export
+    // Export (single files opened from Files)
     var showExporter = false
     var exportDocument: NiftiExportDocument?
     var exportFilename = "segmentation.nii.gz"
 
-    // Rendering
-    let renderer: SliceRenderer? = SliceRenderer()
-    @ObservationIgnored private(set) var mappings: [SliceOrientation: SliceMapping] = [:]
-    @ObservationIgnored private var viewports: [SliceOrientation: Viewport] =
-        Dictionary(uniqueKeysWithValues: SliceOrientation.allCases.map { ($0, Viewport()) })
+    // Rendering: one renderer (textures) per pane, created once and reused.
+    @ObservationIgnored private var renderers: [SliceRenderer] = []
     private let views = NSHashTable<SliceMTKView>.weakObjects()
-    @ObservationIgnored private var colorsDirty = true
+    @ObservationIgnored private var colorsDirty: Set<Int> = []
 
     // Editing
-    @ObservationIgnored private var undoStack: [EditRecord] = []
-    @ObservationIgnored private var redoStack: [EditRecord] = []
+    private struct UndoStep {
+        var pane: Int
+        var slice: Int?
+        var record: EditRecord
+    }
+    @ObservationIgnored private var undoStack: [UndoStep] = []
+    @ObservationIgnored private var redoStack: [UndoStep] = []
     @ObservationIgnored private var stroke: StrokeState?
     @ObservationIgnored private var lastPencilTap = Date.distantPast
     @ObservationIgnored private var toastTask: Task<Void, Never>?
 
     private struct StrokeState {
-        var orientation: SliceOrientation
+        var pane: Int
         var mapping: SliceMapping
         var slice: Int
         var tool: Tool
@@ -161,9 +195,13 @@ final class AppState {
     }
 
     var selectedSegment: Segment? { segments.first { $0.id == selectedSegmentID } }
-    var hasVolume: Bool { volume != nil }
+    var hasVolume: Bool { !panes.isEmpty }
     var canUndo: Bool { undoCount > 0 }
     var canRedo: Bool { redoCount > 0 }
+    var isDirty: Bool { panes.contains { $0.isDirty } }
+    var primaryPane: SeriesPane? { panes.indices.contains(primary) ? panes[primary] : panes.first }
+
+    func pane(_ i: Int) -> SeriesPane? { panes.indices.contains(i) ? panes[i] : nil }
 
     // MARK: - Views & rendering
 
@@ -173,165 +211,328 @@ final class AppState {
         for v in views.allObjects { v.setNeedsDisplay() }
     }
 
-    func mapping(for o: SliceOrientation) -> SliceMapping? { mappings[o] }
-    func viewport(for o: SliceOrientation) -> Viewport { viewports[o]! }
+    func invalidate(pane i: Int) {
+        for v in views.allObjects where v.paneIndex == i { v.setNeedsDisplay() }
+    }
 
     func render(_ view: SliceMTKView) {
-        guard let r = renderer, let m = mappings[view.orientation] else { return }
-        if let lm = labelMap { r.syncLabels(lm) }
-        if colorsDirty { r.updateColors(segments); colorsDirty = false }
-        let rect = viewports[view.orientation]!.imageRect(in: view.bounds.size, mapping: m)
-        let thresholdPreview: ClosedRange<Float>? =
-            (tool == .threshold || (useRangeAsMask && tool != .erase)) ? min(thresholdLow, thresholdHigh)...max(thresholdLow, thresholdHigh) : nil
-        r.draw(in: view, .init(mapping: m, slice: clampedSlice(m), imageRect: rect,
-                               windowLow: windowLevel - windowWidth / 2, windowHigh: windowLevel + windowWidth / 2,
-                               fillOpacity: fillOpacity, outline: showOutline, linear: smoothImage,
-                               threshold: thresholdPreview))
-    }
-
-    private func clampedSlice(_ m: SliceMapping) -> Int { min(max(cursor[m.nAxis], 0), m.depth - 1) }
-
-    func slice(for o: SliceOrientation) -> Int {
-        guard let m = mappings[o] else { return 0 }
-        return clampedSlice(m)
-    }
-
-    /// Slice number shown to the user, counting from the inferior/posterior/right side.
-    func displaySlice(for o: SliceOrientation) -> (Int, Int) {
-        guard let m = mappings[o] else { return (0, 0) }
-        let s = clampedSlice(m)
-        return (m.nSign > 0 ? s + 1 : m.depth - s, m.depth)
+        guard let p = pane(view.paneIndex) else { return }
+        let r = p.renderer
+        r.syncLabels(p.labelMap)
+        if colorsDirty.contains(p.id) { r.updateColors(segments); colorsDirty.remove(p.id) }
+        let rect = p.viewport.imageRect(in: view.bounds.size, mapping: p.mapping)
+        r.draw(in: view, .init(mapping: p.mapping, slice: min(max(p.slice, 0), p.depth - 1), imageRect: rect,
+                               windowLow: p.windowLevel - p.windowWidth / 2, windowHigh: p.windowLevel + p.windowWidth / 2,
+                               fillOpacity: fillOpacity, outline: showOutline, linear: smoothImage, threshold: nil))
     }
 
     func colorsChanged() {
-        colorsDirty = true
+        colorsDirty = Set(panes.map(\.id))
         invalidate()
     }
 
     // MARK: - Navigation
 
-    /// Positive steps move toward Superior / Anterior / Left-to-Right (+ world direction).
-    func scroll(_ o: SliceOrientation, by steps: Int) {
-        guard let m = mappings[o], steps != 0 else { return }
-        var c = cursor
-        c[m.nAxis] = min(max(c[m.nAxis] + steps * m.nSign, 0), m.depth - 1)
-        if c != cursor { cursor = c; invalidate() }
+    /// Positive steps move toward Superior / Anterior / Left (+ world direction).
+    func scroll(_ i: Int, by steps: Int) {
+        guard let p = pane(i), steps != 0 else { return }
+        let s = min(max(p.slice + steps * p.mapping.nSign, 0), p.depth - 1)
+        if s != p.slice { p.slice = s; invalidate() }
     }
 
     /// Jumps to a fraction (0 = first, 1 = last) of the slice range, in display order.
-    func jump(_ o: SliceOrientation, toFraction f: Double) {
-        guard let m = mappings[o] else { return }
-        let n = Int((min(max(f, 0), 1) * Double(m.depth - 1)).rounded())
-        var c = cursor
-        c[m.nAxis] = m.nSign > 0 ? n : m.depth - 1 - n
-        if c != cursor { cursor = c; invalidate() }
+    func jump(_ i: Int, toFraction f: Double) {
+        guard let p = pane(i) else { return }
+        let n = Int((min(max(f, 0), 1) * Double(p.depth - 1)).rounded())
+        let s = p.mapping.nSign > 0 ? n : p.depth - 1 - n
+        if s != p.slice { p.slice = s; invalidate() }
     }
 
-    func setCursor(_ o: SliceOrientation, plane p: CGPoint) {
-        guard let m = mappings[o] else { return }
-        let a = min(max(Int(floor(p.x)), 0), m.width - 1), b = min(max(Int(floor(p.y)), 0), m.height - 1)
-        cursor = m.voxel(a: a, b: b, slice: clampedSlice(m))
+    func goTo(_ i: Int, slice s: Int) {
+        guard let p = pane(i) else { return }
+        p.slice = min(max(s, 0), p.depth - 1)
         invalidate()
     }
 
-    func setWindow(width: Float, level: Float) {
-        windowWidth = max(width, 1e-3)
-        windowLevel = level
+    /// Steps to the previous/next validated slice of a pane.
+    func jumpToValidated(_ i: Int, forward: Bool) {
+        guard let p = pane(i), !p.validated.isEmpty else { return }
+        let order = p.validated.sorted { p.displayNumber($0) < p.displayNumber($1) }
+        let cur = p.displayNumber(p.slice)
+        let next = forward ? order.first { p.displayNumber($0) > cur } ?? order.first
+                           : order.last { p.displayNumber($0) < cur } ?? order.last
+        if let n = next { goTo(i, slice: n) }
+    }
+
+    /// Finger tap: every pane moves to the slice through this point.
+    func setCursor(_ i: Int, plane q: CGPoint) {
+        guard let p = pane(i) else { return }
+        let w = p.volume.world(p.mapping.voxelPoint(a: Double(q.x), b: Double(q.y), slice: Double(p.slice)))
+        worldCursor = w
+        for other in panes where other.id != i {
+            let (_, s) = other.mapping.planePoint(voxel: other.volume.voxel(world: w))
+            let k = Int(s.rounded())
+            if k >= 0 && k < other.depth { other.slice = k }
+        }
         invalidate()
     }
 
-    func applyPreset(_ p: WindowPreset) { setWindow(width: p.window, level: p.level) }
-
-    func autoWindow() {
-        guard let v = volume else { return }
-        setWindow(width: v.autoWindow, level: v.autoLevel)
+    /// Where the linked cursor falls in a pane (plane coordinates), if it is near that pane's slice.
+    func cursorPoint(in i: Int) -> CGPoint? {
+        guard let w = worldCursor, let p = pane(i) else { return nil }
+        let (pt, s) = p.mapping.planePoint(voxel: p.volume.voxel(world: w))
+        return abs(s - Double(p.slice)) <= 1.5 ? pt : nil
     }
 
-    func fullRangeWindow() {
-        guard let v = volume else { return }
-        setWindow(width: v.maxValue - v.minValue, level: (v.maxValue + v.minValue) / 2)
+    /// The line where another pane's current slice cuts this pane's slice, in plane coordinates.
+    func referenceLine(in i: Int, from j: Int) -> (CGPoint, CGPoint)? {
+        guard let p = pane(i), let o = pane(j), i != j else { return nil }
+        let m = p.mapping
+        func f(_ a: Double, _ b: Double) -> Double {
+            let w = p.volume.world(m.voxelPoint(a: a, b: b, slice: Double(p.slice)))
+            return o.mapping.planePoint(voxel: o.volume.voxel(world: w)).slice - Double(o.slice)
+        }
+        let W = Double(m.width), H = Double(m.height)
+        let f00 = f(0, 0), fa = f(1, 0) - f00, fb = f(0, 1) - f00
+        guard abs(fa) > 1e-9 || abs(fb) > 1e-9 else { return nil }
+        // Intersections of f00 + fa*a + fb*b = 0 with the four edges of the slice.
+        var pts: [CGPoint] = []
+        if abs(fb) > 1e-9 {
+            for a in [0.0, W] {
+                let b = -(f00 + fa * a) / fb
+                if b >= 0 && b <= H { pts.append(CGPoint(x: a, y: b)) }
+            }
+        }
+        if abs(fa) > 1e-9 {
+            for b in [0.0, H] {
+                let a = -(f00 + fb * b) / fa
+                if a >= 0 && a <= W { pts.append(CGPoint(x: a, y: b)) }
+            }
+        }
+        guard pts.count >= 2 else { return nil }
+        var best = (pts[0], pts[1]), dist = -1.0
+        for x in 0..<pts.count {
+            for y in (x + 1)..<pts.count {
+                let d = hypot(pts[x].x - pts[y].x, pts[x].y - pts[y].y)
+                if d > dist { dist = d; best = (pts[x], pts[y]) }
+            }
+        }
+        return dist > 0.5 ? best : nil
     }
 
-    var windowSensitivity: Float {
-        guard let v = volume else { return 1 }
+    func setWindow(_ i: Int, width: Float, level: Float) {
+        guard let p = pane(i) else { return }
+        p.windowWidth = max(width, 1e-3)
+        p.windowLevel = level
+        invalidate(pane: i)
+    }
+
+    func autoWindow(_ i: Int) {
+        guard let p = pane(i) else { return }
+        setWindow(i, width: p.volume.autoWindow, level: p.volume.autoLevel)
+    }
+
+    func fullRangeWindow(_ i: Int) {
+        guard let p = pane(i) else { return }
+        let v = p.volume
+        setWindow(i, width: v.maxValue - v.minValue, level: (v.maxValue + v.minValue) / 2)
+    }
+
+    func windowSensitivity(_ i: Int) -> Float {
+        guard let v = pane(i)?.volume else { return 1 }
         return max(v.maxValue - v.minValue, 1) / 900
     }
 
-    func toggleMaximize(_ o: SliceOrientation) {
+    func toggleMaximize(_ i: Int) {
         withAnimation(.snappy(duration: 0.25)) {
-            maximized = (maximized == o) ? nil : o
+            maximized = (maximized == i) ? nil : i
+        }
+    }
+
+    func makePrimary(_ i: Int) {
+        withAnimation(.snappy(duration: 0.25)) {
+            if maximized != nil { maximized = nil } else { primary = i }
         }
     }
 
     func resetViews() {
-        for v in viewports.values { v.reset() }
+        for p in panes { p.viewport.reset() }
         invalidate()
     }
 
     // MARK: - Loading
 
+    private func renderer(_ i: Int) throws -> SliceRenderer {
+        while renderers.count <= i {
+            guard let r = SliceRenderer() else {
+                throw NiftiError.geometryMismatch("Metal is not available on this device.")
+            }
+            renderers.append(r)
+        }
+        return renderers[i]
+    }
+
+    /// A single image (and optional segmentation) picked in Files.
     func open(urls: [URL]) {
         guard !urls.isEmpty else { return }
         let (volumeURL, segURL) = Loader.splitVolumeAndSegmentation(urls)
-        load(volumeURL: volumeURL, segmentationURL: segURL)
+        runBusy("Opening \(volumeURL.lastPathComponent)…") {
+            let pane = try await self.loadPane(index: 0, item: nil, imageURL: volumeURL, segmentationURL: segURL)
+            self.install(panes: [pane.0], loaded: [pane.1], caseItem: nil)
+            pane.0.saveURL = segURL
+            self.volumeURL = volumeURL
+            self.addRecent(volumeURL: volumeURL, segmentationURL: segURL)
+        }
     }
 
-    func load(volumeURL: URL, segmentationURL segURL: URL?, saveTo: URL? = nil, caseName: String? = nil) {
-        runBusy("Opening \(volumeURL.lastPathComponent)…") {
-            let volume = try await Task.detached(priority: .userInitiated) {
-                try Loader.loadVolume(volumeURL)
+    private func loadPane(index: Int, item: SeriesItem?, imageURL: URL, segmentationURL: URL?) async throws
+        -> (SeriesPane, LoadedSegmentation?) {
+        let volume = try await Task.detached(priority: .userInitiated) {
+            try Loader.loadVolume(imageURL)
+        }.value
+        var seg: LoadedSegmentation?
+        if let segmentationURL {
+            seg = try await Task.detached(priority: .userInitiated) {
+                try Loader.loadSegmentation(segmentationURL, for: volume)
             }.value
-            var seg: LoadedSegmentation?
-            if let segURL {
-                seg = try await Task.detached(priority: .userInitiated) {
-                    try Loader.loadSegmentation(segURL, for: volume)
-                }.value
-            }
-            try self.install(volume: volume, url: volumeURL)
-            if let seg { self.install(segmentation: seg) }
-            if let saveTo {
-                self.segmentationURL = saveTo
-                self.currentCase = caseName
-            } else {
-                self.addRecent(volumeURL: volumeURL, segmentationURL: segURL)
-            }
         }
+        let r = try renderer(index)
+        try r.load(volume: volume)
+        let lm = LabelMap(dims: volume.dims, data: seg?.labels)
+        let o = SliceMapping.nativeOrientation(of: volume, hint: item?.plane?.orientation)
+        let pane = SeriesPane(id: index, item: item, volume: volume, labelMap: lm, renderer: r, orientation: o)
+        if let item, let prog = CaseLibrary.loadProgress(item.progressURL),
+           prog.sliceAxis == pane.mapping.nAxis {
+            pane.validated = Set(prog.validatedSlices.filter { $0 >= 0 && $0 < pane.depth })
+            pane.edited = Set(prog.editedSlices.filter { $0 >= 0 && $0 < pane.depth })
+        }
+        return (pane, seg)
+    }
+
+    /// Puts loaded panes on screen with one shared list of segments.
+    private func install(panes newPanes: [SeriesPane], loaded: [LoadedSegmentation?], caseItem: CaseItem?) {
+        panes = []
+        // Segments: names from labels.json, then any other value found in the files.
+        var segs: [Segment] = []
+        func ensure(_ fileValue: Int, name: String? = nil) -> UInt8? {
+            if let s = segs.first(where: { $0.fileValue == fileValue }) { return s.label }
+            let used = Set(segs.map(\.label))
+            let label: UInt8
+            if (1...255).contains(fileValue), !used.contains(UInt8(fileValue)) {
+                label = UInt8(fileValue)
+            } else if let free = (1...255).lazy.map({ UInt8($0) }).first(where: { !used.contains($0) }) {
+                label = free
+            } else { return nil }
+            segs.append(Segment(name: name ?? "Segment \(fileValue)", color: SegmentPalette.color(Int(label)),
+                                label: label, fileValue: fileValue))
+            return label
+        }
+        for (v, n) in CaseLibrary.labelNames() { _ = ensure(v, name: n) }
+        for (p, seg) in zip(newPanes, loaded) {
+            guard let seg else { continue }
+            // Map this file's internal labels to the shared ones.
+            var lut = [UInt8](repeating: 0, count: 256)
+            var identity = true
+            for s in seg.segments {
+                let g = ensure(s.fileValue) ?? 0
+                lut[Int(s.label)] = g
+                if g != s.label { identity = false }
+            }
+            if !identity {
+                p.labelMap.data.withUnsafeMutableBufferPointer { d in
+                    for k in 0..<d.count where d[k] != 0 { d[k] = lut[Int(d[k])] }
+                }
+                p.labelMap.markAllDirty()
+            }
+            if let w = seg.warning { showToast(w) }
+        }
+        if segs.isEmpty { _ = ensure(1) }
+        segs.sort { $0.fileValue < $1.fileValue }
+        segments = segs
+        selectedSegmentID = segs.first?.id
+        undoStack = []; redoStack = []
+        undoCount = 0; redoCount = 0
+        stroke = nil
+        worldCursor = nil
+        panes = newPanes
+        primary = 0
+        maximized = nil
+        layout = newPanes.count > 1 ? .onePlusTwo : .single
+        currentCase = caseItem
+        colorsChanged()
     }
 
     // MARK: - Cases (On My iPad › SegPad)
 
     var cases: [CaseItem] = []
-    /// Name of the case being edited, when opened from the case list.
-    private(set) var currentCase: String?
+    /// The case being edited, when opened from the case list.
+    private(set) var currentCase: CaseItem?
 
     func refreshCases() { cases = CaseLibrary.scan() }
 
     func openCase(_ c: CaseItem) {
-        load(volumeURL: c.imageURL, segmentationURL: c.segmentationToLoad, saveTo: c.correctedURL, caseName: c.name)
+        guard !c.series.isEmpty else { return }
+        // Free the previous case's memory first (matters on 3 GB iPads).
+        panes = []
+        runBusy("Opening \(c.name)…") {
+            // One series per plane (the first one found), at most three.
+            var picked: [SeriesItem] = []
+            for s in c.series where picked.count < 3 {
+                if s.plane == nil || !picked.contains(where: { $0.plane == s.plane }) { picked.append(s) }
+            }
+            var loaded: [(SeriesPane, LoadedSegmentation?)] = []
+            for (i, s) in picked.enumerated() {
+                self.busyMessage = "Opening \(s.plane?.rawValue ?? s.name)…"
+                let p = try await self.loadPane(index: i, item: s, imageURL: s.imageURL, segmentationURL: s.segmentationToLoad)
+                p.0.saveURL = s.correctedURL
+                loaded.append(p)
+            }
+            self.install(panes: loaded.map(\.0), loaded: loaded.map(\.1), caseItem: c)
+        }
     }
 
     var nextCase: CaseItem? {
-        guard let cur = currentCase, let i = cases.firstIndex(where: { $0.name == cur }) else { return nil }
-        return cases[(i + 1)...].first { !$0.isCorrected } ?? cases[(i + 1)...].first
+        guard let cur = currentCase, let i = cases.firstIndex(where: { $0.name == cur.name }) else { return nil }
+        return cases[(i + 1)...].first { !$0.isDone } ?? cases[(i + 1)...].first
     }
 
-    /// Saves, then opens the next case. One tap per case.
-    func saveAndNext() {
-        guard save() else { return }
+    var previousCase: CaseItem? {
+        guard let cur = currentCase, let i = cases.firstIndex(where: { $0.name == cur.name }), i > 0 else { return nil }
+        return cases[i - 1]
+    }
+
+    /// Saves every series, marks the case done, then opens the next case.
+    func finishAndNext() {
+        guard let c = currentCase, saveAll(force: true) else { return }
+        CaseLibrary.setDone(c, true)
         refreshCases()
         if let n = nextCase { openCase(n) } else { closeVolume(); showToast("All cases done") }
     }
 
-    /// Back to the case list.
-    func backToCases() { closeVolume() }
+    func openPrevious() {
+        guard let p = previousCase, saveAll(force: false) else { return }
+        refreshCases()
+        openCase(p)
+    }
+
+    /// Back to the case list (saves first, so nothing is lost).
+    func backToCases() {
+        if currentCase != nil { guard saveAll(force: false) else { return } }
+        closeVolume()
+    }
 
     func openSegmentation(url: URL) {
-        guard let volume else { open(urls: [url]); return }
+        guard let p = panes.first, panes.count == 1 else { open(urls: [url]); return }
+        let volume = p.volume
         runBusy("Opening \(url.lastPathComponent)…") {
             let seg = try await Task.detached(priority: .userInitiated) {
                 try Loader.loadSegmentation(url, for: volume)
             }.value
-            self.install(segmentation: seg)
+            p.labelMap.data = seg.labels
+            p.labelMap.markAllDirty()
+            self.install(panes: [p], loaded: [seg], caseItem: nil)
+            p.saveURL = url
+            p.isDirty = false
             if let vURL = self.volumeURL { self.addRecent(volumeURL: vURL, segmentationURL: url) }
         }
     }
@@ -343,72 +544,20 @@ final class AppState {
             RecentStore.save(recents)
             return
         }
-        load(volumeURL: v, segmentationURL: item.segmentationBookmark.flatMap(RecentStore.resolve))
+        open(urls: [v] + (item.segmentationBookmark.flatMap(RecentStore.resolve).map { [$0] } ?? []))
     }
 
     func closeVolume() {
-        volume = nil
-        labelMap = nil
+        panes = []
         segments = []
         selectedSegmentID = nil
-        mappings = [:]
         undoStack = []; redoStack = []
         undoCount = 0; redoCount = 0
-        isDirty = false
-        segmentationURL = nil
+        stroke = nil
         volumeURL = nil
         currentCase = nil
+        worldCursor = nil
         refreshCases()
-    }
-
-    private func install(volume v: ImageVolume, url: URL) throws {
-        currentCase = nil
-        guard let r = renderer else {
-            throw NiftiError.geometryMismatch("Metal is not available on this device.")
-        }
-        try r.load(volume: v)
-        volume = v
-        volumeURL = url
-        mappings = Dictionary(uniqueKeysWithValues: SliceOrientation.allCases.map { ($0, SliceMapping(orientation: $0, volume: v)) })
-        cursor = v.dims / 2
-        for vp in viewports.values { vp.reset() }
-        setWindow(width: v.autoWindow, level: v.autoLevel)
-        let range = Self.defaultThreshold(v)
-        thresholdLow = range.lowerBound
-        thresholdHigh = range.upperBound
-        labelMap = LabelMap(dims: v.dims)
-        segments = []
-        segmentationURL = nil
-        addSegment()
-        undoStack = []; redoStack = []
-        undoCount = 0; redoCount = 0
-        isDirty = false
-        colorsDirty = true
-        invalidate()
-    }
-
-    private func install(segmentation s: LoadedSegmentation) {
-        guard let v = volume else { return }
-        labelMap = LabelMap(dims: v.dims, data: s.labels)
-        segments = s.segments.map { item in
-            Segment(name: "Segment \(item.fileValue)", color: SegmentPalette.color(Int(item.label)),
-                    label: item.label, fileValue: item.fileValue)
-        }
-        if segments.isEmpty { addSegment() }
-        selectedSegmentID = segments.first?.id
-        segmentationURL = s.url
-        undoStack = []; redoStack = []
-        undoCount = 0; redoCount = 0
-        isDirty = false
-        colorsDirty = true
-        if let w = s.warning { showToast(w) }
-        invalidate()
-    }
-
-    private static func defaultThreshold(_ v: ImageVolume) -> ClosedRange<Float> {
-        if v.isProbablyCT { return 150...3000 }
-        let lo = v.autoLevel, hi = v.autoLevel + v.autoWindow / 2
-        return lo...max(hi, lo + 1)
     }
 
     private func addRecent(volumeURL: URL, segmentationURL: URL?) {
@@ -448,25 +597,10 @@ final class AppState {
             return
         }
         let fileValue = (segments.map { $0.fileValue }.max() ?? 0) + 1
-        let s = Segment(name: "Segment \(segments.count + 1)", color: SegmentPalette.color(segments.count + 1),
+        let s = Segment(name: "Segment \(fileValue)", color: SegmentPalette.color(Int(label)),
                         label: label, fileValue: fileValue)
         segments.append(s)
         selectedSegmentID = s.id
-        colorsChanged()
-    }
-
-    func deleteSegment(_ id: Segment.ID) {
-        guard let idx = segments.firstIndex(where: { $0.id == id }), let lm = labelMap else { return }
-        let label = segments[idx].label
-        var rec = EditRecord()
-        SegmentEditor.clear(label: label, labels: lm, record: &rec)
-        segments.remove(at: idx)
-        // Old undo steps may refer to this label: they can no longer be undone safely.
-        undoStack = []; redoStack = []
-        undoCount = 0; redoCount = 0
-        if segments.isEmpty { addSegment() }
-        if selectedSegmentID == id { selectedSegmentID = segments.first?.id }
-        isDirty = true
         colorsChanged()
     }
 
@@ -495,10 +629,7 @@ final class AppState {
 
     private func currentRules(for tool: Tool) -> EditRules? {
         guard let seg = selectedSegment else { return nil }
-        let range: ClosedRange<Float>? = (tool == .threshold || useRangeAsMask)
-            ? min(thresholdLow, thresholdHigh)...max(thresholdLow, thresholdHigh) : nil
-        return EditRules(label: seg.label, erase: tool == .erase, overwriteOthers: overwriteOthers,
-                         intensityRange: tool == .erase ? nil : range)
+        return EditRules(label: seg.label, erase: tool == .erase, overwriteOthers: overwriteOthers, intensityRange: nil)
     }
 
     /// Brush radius for a given Pencil force (0…1, or nil for no pressure).
@@ -507,76 +638,71 @@ final class AppState {
         return brushRadiusMM * (0.25 + 0.75 * Double(min(max(f, 0), 1)))
     }
 
-    func beginStroke(_ o: SliceOrientation, at p: CGPoint, force: CGFloat?) {
-        guard let m = mappings[o], let v = volume, let lm = labelMap, let rules = currentRules(for: tool) else {
-            if selectedSegment == nil { showToast("Add a segment first") }
+    func beginStroke(_ i: Int, at q: CGPoint, force: CGFloat?) {
+        guard let p = pane(i), let rules = currentRules(for: tool) else {
+            if selectedSegment == nil { showToast("Pick a segment first") }
             return
         }
-        var s = StrokeState(orientation: o, mapping: m, slice: clampedSlice(m), tool: tool, rules: rules,
-                            last: p, lastRadius: radius(force: force))
+        let m = p.mapping, v = p.volume, lm = p.labelMap
+        var s = StrokeState(pane: i, mapping: m, slice: min(max(p.slice, 0), p.depth - 1), tool: tool, rules: rules,
+                            last: q, lastRadius: radius(force: force))
         switch tool {
-        case .paint, .erase, .threshold:
-            SegmentEditor.stamp(center: p, radiusMM: s.lastRadius, slice: s.slice, sphere: sphereBrush,
+        case .paint, .erase:
+            SegmentEditor.stamp(center: q, radiusMM: s.lastRadius, slice: s.slice, sphere: false,
                                 mapping: m, volume: v, labels: lm, rules: rules, record: &s.record)
         case .draw:
-            s.lasso = [p]
+            s.lasso = [q]
         case .fill:
-            let a = Int(floor(p.x)), b = Int(floor(p.y))
+            let a = Int(floor(q.x)), b = Int(floor(q.y))
             guard a >= 0, b >= 0, a < m.width, b < m.height else { return }
             let seed = m.voxel(a: a, b: b, slice: s.slice)
-            let range: ClosedRange<Float>
-            if useRangeAsMask {
-                range = min(thresholdLow, thresholdHigh)...max(thresholdLow, thresholdHigh)
-            } else {
-                let center = v.voxels[v.index(seed.x, seed.y, seed.z)]
-                let tol = Float(fillTolerance) * windowWidth
-                range = (center - tol)...(center + tol)
-            }
-            SegmentEditor.floodFill(seed: seed, range: range, in3D: fill3D, sliceAxis: m.nAxis,
+            let center = v.voxels[v.index(seed.x, seed.y, seed.z)]
+            let tol = Float(fillTolerance) * p.windowWidth
+            SegmentEditor.floodFill(seed: seed, range: (center - tol)...(center + tol), in3D: false, sliceAxis: m.nAxis,
                                     volume: v, labels: lm, rules: rules, record: &s.record)
         }
         stroke = s
-        invalidate()
+        invalidate(pane: i)
     }
 
-    func continueStroke(at p: CGPoint, force: CGFloat?) {
-        guard var s = stroke, let v = volume, let lm = labelMap else { return }
+    func continueStroke(at q: CGPoint, force: CGFloat?) {
+        guard var s = stroke, let p = pane(s.pane) else { return }
         switch s.tool {
-        case .paint, .erase, .threshold:
+        case .paint, .erase:
             let r = radius(force: force)
-            SegmentEditor.stroke(from: s.last, r0: s.lastRadius, to: p, r1: r, slice: s.slice, sphere: sphereBrush,
-                                 mapping: s.mapping, volume: v, labels: lm, rules: s.rules, record: &s.record)
+            SegmentEditor.stroke(from: s.last, r0: s.lastRadius, to: q, r1: r, slice: s.slice, sphere: false,
+                                 mapping: s.mapping, volume: p.volume, labels: p.labelMap, rules: s.rules, record: &s.record)
             s.lastRadius = r
-            invalidate()
+            invalidate(pane: s.pane)
         case .draw:
-            if let last = s.lasso.last, hypot(last.x - p.x, last.y - p.y) < 0.25 { return }
-            s.lasso.append(p)
+            if let last = s.lasso.last, hypot(last.x - q.x, last.y - q.y) < 0.25 { return }
+            s.lasso.append(q)
         case .fill:
             break
         }
-        s.last = p
+        s.last = q
         stroke = s
     }
 
     /// The outline being drawn with the Draw tool, in plane coordinates.
     var lassoPoints: [CGPoint] { stroke?.lasso ?? [] }
-    var lassoOrientation: SliceOrientation? { stroke?.tool == .draw ? stroke?.orientation : nil }
+    var lassoPane: Int? { stroke?.tool == .draw ? stroke?.pane : nil }
 
     func endStroke() {
-        guard var s = stroke, let v = volume, let lm = labelMap else { stroke = nil; return }
+        guard var s = stroke, let p = pane(s.pane) else { stroke = nil; return }
         if s.tool == .draw {
-            SegmentEditor.fillPolygon(s.lasso, slice: s.slice, mapping: s.mapping, volume: v,
-                                      labels: lm, rules: s.rules, record: &s.record)
+            SegmentEditor.fillPolygon(s.lasso, slice: s.slice, mapping: s.mapping, volume: p.volume,
+                                      labels: p.labelMap, rules: s.rules, record: &s.record)
         }
         stroke = nil
-        commit(s.record)
+        commit(UndoStep(pane: s.pane, slice: s.slice, record: s.record))
     }
 
     func cancelStroke() {
-        guard let s = stroke, let lm = labelMap else { stroke = nil; return }
-        s.record.apply(to: lm, undo: true)
+        guard let s = stroke, let p = pane(s.pane) else { stroke = nil; return }
+        s.record.apply(to: p.labelMap, undo: true)
         stroke = nil
-        invalidate()
+        invalidate(pane: s.pane)
     }
 
     func select(tool newTool: Tool) {
@@ -594,107 +720,111 @@ final class AppState {
         showToast(tool.title)
     }
 
-    // MARK: - Whole-volume effects
+    // MARK: - Validating slices
 
-    func applyThreshold() {
-        guard let v = volume, let lm = labelMap, let rules = currentRules(for: .paint) else { return }
-        let range = min(thresholdLow, thresholdHigh)...max(thresholdLow, thresholdHigh)
-        var rec = EditRecord()
-        SegmentEditor.threshold(range: range, volume: v, labels: lm, rules: rules, record: &rec)
-        commit(rec)
-    }
-
-    func keepLargestIsland() {
-        guard let lm = labelMap, let seg = selectedSegment else { return }
-        var rec = EditRecord()
-        SegmentEditor.keepLargestIsland(label: seg.label, labels: lm, record: &rec)
-        commit(rec)
-        if rec.isEmpty { showToast("Already a single island") }
-    }
-
-    func clearSelectedSegment() {
-        guard let lm = labelMap, let seg = selectedSegment else { return }
-        var rec = EditRecord()
-        SegmentEditor.clear(label: seg.label, labels: lm, record: &rec)
-        commit(rec)
-    }
-
-    func useCursorIntensityForThreshold() {
-        guard let v = volume else { return }
-        let c = v.voxels[v.index(cursor.x, cursor.y, cursor.z)]
-        let half = max(windowWidth * 0.1, 1e-3)
-        thresholdLow = c - half
-        thresholdHigh = c + half
-        invalidate()
+    /// Marks the pane's current slice as checked (or unmarks it) and saves the series right away.
+    func toggleValidated(_ i: Int) {
+        guard let p = pane(i) else { return }
+        let n = p.displaySlice.0
+        if p.validated.contains(p.slice) {
+            p.validated.remove(p.slice)
+            p.isDirty = true
+            if save(pane: p) { showToast("\(p.title) slice \(n): validation removed") }
+        } else {
+            p.validated.insert(p.slice)
+            p.isDirty = true
+            if save(pane: p) {
+                showToast("\(p.title) slice \(n) validated · \(p.validated.count) in this series")
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
+        }
     }
 
     // MARK: - Undo
 
-    private func commit(_ rec: EditRecord) {
-        invalidate()
-        guard !rec.isEmpty else { return }
-        undoStack.append(rec)
+    private func commit(_ step: UndoStep) {
+        invalidate(pane: step.pane)
+        guard !step.record.isEmpty, let p = pane(step.pane) else { return }
+        undoStack.append(step)
         redoStack.removeAll()
         // Keep undo memory bounded (scaled to the device's RAM).
-        var total = undoStack.reduce(0) { $0 + $1.byteCost }
+        var total = undoStack.reduce(0) { $0 + $1.record.byteCost }
         while total > MemoryBudget.undoBytes && undoStack.count > 1 {
-            total -= undoStack.removeFirst().byteCost
+            total -= undoStack.removeFirst().record.byteCost
         }
         undoCount = undoStack.count
         redoCount = 0
-        isDirty = true
+        if let s = step.slice { p.edited.insert(s) }
+        p.isDirty = true
     }
 
     func undo() {
-        guard let lm = labelMap, let rec = undoStack.popLast() else { return }
-        rec.apply(to: lm, undo: true)
-        redoStack.append(rec)
+        guard let step = undoStack.popLast(), let p = pane(step.pane) else { return }
+        step.record.apply(to: p.labelMap, undo: true)
+        redoStack.append(step)
         undoCount = undoStack.count; redoCount = redoStack.count
-        isDirty = true
+        p.isDirty = true
+        if let s = step.slice, p.slice != s { p.slice = s }
         invalidate()
     }
 
     func redo() {
-        guard let lm = labelMap, let rec = redoStack.popLast() else { return }
-        rec.apply(to: lm, undo: false)
-        undoStack.append(rec)
+        guard let step = redoStack.popLast(), let p = pane(step.pane) else { return }
+        step.record.apply(to: p.labelMap, undo: false)
+        undoStack.append(step)
         undoCount = undoStack.count; redoCount = redoStack.count
-        isDirty = true
+        p.isDirty = true
+        if let s = step.slice, p.slice != s { p.slice = s }
         invalidate()
     }
 
     // MARK: - Saving
 
     var suggestedFilename: String {
-        if let u = segmentationURL { return u.lastPathComponent }
-        return "\(volume?.name ?? "image")_seg.nii.gz"
+        if let u = panes.first?.saveURL { return u.lastPathComponent }
+        return "\(panes.first?.volume.name ?? "image")_seg.nii.gz"
     }
 
-    /// Saves over the segmentation file that was opened (or last saved); otherwise asks where to save.
+    /// Writes one series: the label map and, for cases, the list of validated slices.
     @discardableResult
-    func save() -> Bool {
-        guard let url = segmentationURL else { saveAs(); return false }
-        guard let data = makeFileData(gzip: url.lastPathComponent.lowercased().hasSuffix(".gz")) else { return false }
+    private func save(pane p: SeriesPane) -> Bool {
+        guard let url = p.saveURL else { saveAs(); return false }
+        guard let data = makeFileData(p, gzip: url.lastPathComponent.lowercased().hasSuffix(".gz")) else { return false }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Loader.writeData(data, to: url)
-            isDirty = false
-            showToast(currentCase != nil ? "Saved to corrected/\(url.lastPathComponent)" : "Saved \(url.lastPathComponent)")
+            if let item = p.item { try CaseLibrary.saveProgress(p.progress, to: item.progressURL) }
+            p.isDirty = false
             return true
         } catch {
-            if currentCase != nil {
-                errorMessage = "Could not save: \(error.localizedDescription)"
-                return false
-            }
-            // The original location may be read-only: fall back to "Save As".
-            saveAs()
+            // A file opened from Files may be read-only: fall back to "Save As".
+            if p.item == nil { saveAs(); return false }
+            errorMessage = "Could not save \(url.lastPathComponent): \(error.localizedDescription)"
             return false
         }
     }
 
+    /// Saves every series that changed (or all of them with `force`). Returns false if a save failed.
+    @discardableResult
+    func saveAll(force: Bool) -> Bool {
+        var ok = true
+        for p in panes where force || p.isDirty {
+            if p.saveURL == nil { saveAs(); return false }
+            ok = save(pane: p) && ok
+        }
+        return ok
+    }
+
+    func save() {
+        if saveAll(force: false) {
+            showToast(currentCase != nil ? "Saved to corrected/" : "Saved \(suggestedFilename)")
+        }
+    }
+
     func saveAs() {
+        guard let p = panes.first else { return }
         let name = suggestedFilename
-        guard let data = makeFileData(gzip: name.lowercased().hasSuffix(".gz")) else { return }
+        guard let data = makeFileData(p, gzip: name.lowercased().hasSuffix(".gz")) else { return }
         exportFilename = name
         exportDocument = NiftiExportDocument(data: data)
         showExporter = true
@@ -703,8 +833,8 @@ final class AppState {
     func exportFinished(_ result: Result<URL, Error>) {
         switch result {
         case .success(let url):
-            segmentationURL = url
-            isDirty = false
+            panes.first?.saveURL = url
+            panes.first?.isDirty = false
             showToast("Saved \(url.lastPathComponent)")
             if let v = volumeURL { addRecent(volumeURL: v, segmentationURL: url) }
         case .failure(let error):
@@ -713,10 +843,9 @@ final class AppState {
         exportDocument = nil
     }
 
-    private func makeFileData(gzip: Bool) -> Data? {
-        guard let v = volume, let lm = labelMap else { return nil }
+    private func makeFileData(_ p: SeriesPane, gzip: Bool) -> Data? {
         do {
-            return try Loader.segmentationFile(labels: lm, segments: segments, volume: v, gzip: gzip)
+            return try Loader.segmentationFile(labels: p.labelMap, segments: segments, volume: p.volume, gzip: gzip)
         } catch {
             errorMessage = error.localizedDescription
             return nil

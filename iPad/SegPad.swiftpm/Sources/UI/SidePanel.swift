@@ -3,7 +3,6 @@ import SwiftUI
 /// Segments and tools, in the order they are used: pick a segment, pick a tool, tune it.
 struct SidePanel: View {
     @Bindable var state: AppState
-    @State private var confirmClear = false
 
     var body: some View {
         ScrollView {
@@ -11,16 +10,12 @@ struct SidePanel: View {
                 segmentsSection
                 toolsSection
                 optionsSection
-                maskingSection
-                cleanupSection
                 displaySection
+                helpSection
             }
-            .padding(14)
+            .padding(12)
         }
         .background(Color(white: 0.08))
-        .confirmationDialog("Clear all voxels of this segment?", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("Clear segment", role: .destructive) { state.clearSelectedSegment() }
-        }
     }
 
     // MARK: Segments
@@ -31,7 +26,7 @@ struct SidePanel: View {
                 SectionTitle("Segments")
                 Spacer()
                 Button { state.addSegment() } label: {
-                    Label("Add", systemImage: "plus.circle.fill").font(.subheadline.weight(.semibold))
+                    Image(systemName: "plus.circle.fill").font(.subheadline.weight(.semibold))
                 }
             }
             VStack(spacing: 4) {
@@ -46,8 +41,8 @@ struct SidePanel: View {
 
     private var toolsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionTitle("Tools")
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+            SectionTitle("Pencil tool")
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
                 ForEach(Tool.allCases) { t in
                     Button {
                         state.select(tool: t)
@@ -56,7 +51,7 @@ struct SidePanel: View {
                             Image(systemName: t.systemImage).font(.title2)
                             Text(t.title).font(.caption.weight(.medium))
                         }
-                        .frame(maxWidth: .infinity, minHeight: 62)
+                        .frame(maxWidth: .infinity, minHeight: 58)
                         .background(state.tool == t ? Color.accentColor.opacity(0.35) : Color(white: 0.15),
                                     in: RoundedRectangle(cornerRadius: 12))
                         .overlay(RoundedRectangle(cornerRadius: 12)
@@ -77,17 +72,14 @@ struct SidePanel: View {
         case .paint, .erase:
             brushOptions
         case .draw:
-            EmptyView()
+            Toggle("Overwrite other segments", isOn: $state.overwriteOthers).font(.subheadline)
         case .fill:
             VStack(alignment: .leading, spacing: 10) {
                 SectionTitle("Fill")
                 LabeledSlider(title: "Tolerance", value: $state.fillTolerance, range: 0.01...0.5,
                               text: "\(Int(state.fillTolerance * 100))% of window")
-                Toggle("Fill in 3D", isOn: $state.fill3D)
+                Toggle("Overwrite other segments", isOn: $state.overwriteOthers).font(.subheadline)
             }
-        case .threshold:
-            thresholdOptions
-            brushOptions
         }
     }
 
@@ -95,68 +87,25 @@ struct SidePanel: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle("Brush")
             LabeledSlider(title: "Size",
-                          value: Binding(get: { log(state.brushRadiusMM / 0.5) / log(60) },
-                                         set: { state.brushRadiusMM = 0.5 * pow(60, $0) }),
+                          value: Binding(get: { log(state.brushRadiusMM / 0.25) / log(80) },
+                                         set: { state.brushRadiusMM = 0.25 * pow(80, $0) }),
                           range: 0...1,
                           text: String(format: "%.1f mm", state.brushRadiusMM))
-            HStack(spacing: 8) {
-                ForEach([1.0, 3.0, 6.0, 12.0], id: \.self) { r in
-                    Button(String(format: "%.0f", r)) { state.brushRadiusMM = r }
+            HStack(spacing: 6) {
+                ForEach([0.5, 1.0, 2.0, 4.0, 8.0], id: \.self) { r in
+                    Button(r < 1 ? String(format: "%.1f", r) : String(format: "%.0f", r)) { state.brushRadiusMM = r }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }
-                Text("mm").font(.caption).foregroundStyle(.secondary)
             }
-            Toggle("Pencil pressure sets size", isOn: $state.pressureSizing)
-            Toggle("Sphere brush (3D)", isOn: $state.sphereBrush)
-        }
-    }
-
-    private var thresholdOptions: some View {
-        let lo = state.volume?.minValue ?? 0
-        let hi = max(state.volume?.maxValue ?? 1, lo + 1)
-        return VStack(alignment: .leading, spacing: 10) {
-            SectionTitle("Threshold")
-            LabeledSlider(title: "Min", value: Binding(get: { Double(state.thresholdLow) },
-                                                     set: { state.thresholdLow = Float($0); state.invalidate() }),
-                          range: Double(lo)...Double(hi), text: String(format: "%.0f", state.thresholdLow))
-            LabeledSlider(title: "Max", value: Binding(get: { Double(state.thresholdHigh) },
-                                                     set: { state.thresholdHigh = Float($0); state.invalidate() }),
-                          range: Double(lo)...Double(hi), text: String(format: "%.0f", state.thresholdHigh))
-            HStack {
-                Button("From crosshair") { state.useCursorIntensityForThreshold() }
-                    .buttonStyle(.bordered)
-                Spacer()
-                Button("Apply to volume") { state.applyThreshold() }
-                    .buttonStyle(.borderedProminent)
+            Toggle("Pressure sets size", isOn: $state.pressureSizing).font(.subheadline)
+            if state.tool == .paint {
+                Toggle("Overwrite other segments", isOn: $state.overwriteOthers).font(.subheadline)
             }
-            .controlSize(.small)
         }
     }
 
-    // MARK: Masking / cleanup / display
-
-    private var maskingSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionTitle("Masking")
-            Toggle("Overwrite other segments", isOn: $state.overwriteOthers)
-            Toggle("Edit only inside threshold range", isOn: Binding(
-                get: { state.useRangeAsMask }, set: { state.useRangeAsMask = $0; state.invalidate() }))
-        }
-    }
-
-    private var cleanupSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionTitle("Clean up")
-            HStack {
-                Button("Keep largest island") { state.keepLargestIsland() }
-                Spacer()
-                Button("Clear", role: .destructive) { confirmClear = true }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-        }
-    }
+    // MARK: Display / help
 
     private var displaySection: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -165,6 +114,23 @@ struct SidePanel: View {
                           value: Binding(get: { Double(state.fillOpacity) },
                                          set: { state.fillOpacity = Float($0); state.invalidate() }),
                           range: 0...1, text: "\(Int(state.fillOpacity * 100))%")
+        }
+    }
+
+    private var helpSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SectionTitle("Gestures")
+            Group {
+                Text("Pencil: edit · double tap Pencil: eraser")
+                Text("1 finger drag: slices · hold + drag: contrast")
+                Text("2 fingers: zoom / pan · tap: link the views")
+                Text("Double tap: full screen")
+                if state.currentCase != nil {
+                    Text("Validate saves the slice you see. Next case saves everything.")
+                }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -180,7 +146,7 @@ struct SegmentRow: View {
                 get: { Color(red: Double(segment.color.x), green: Double(segment.color.y), blue: Double(segment.color.z)) },
                 set: { state.setColor(segment.id, $0) }), supportsOpacity: false)
                 .labelsHidden()
-                .frame(width: 30)
+                .frame(width: 28)
             TextField("Name", text: $segment.name)
                 .textFieldStyle(.plain)
                 .font(.body.weight(selected ? .semibold : .regular))
@@ -200,10 +166,6 @@ struct SegmentRow: View {
         .background(selected ? Color.accentColor.opacity(0.28) : Color(white: 0.13), in: RoundedRectangle(cornerRadius: 10))
         .contentShape(Rectangle())
         .onTapGesture { state.selectedSegmentID = segment.id }
-        .contextMenu {
-            Button { state.selectedSegmentID = segment.id } label: { Label("Select", systemImage: "checkmark.circle") }
-            Button(role: .destructive) { state.deleteSegment(segment.id) } label: { Label("Delete", systemImage: "trash") }
-        }
     }
 }
 

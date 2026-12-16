@@ -28,8 +28,8 @@ A12, 3 GB RAM, Apple Pencil 1st generation).
   handles a 512×512×300 CT comfortably; crop or downsample bigger images.
 - Undo history is capped to about 8% of the device's RAM.
 - Apple Pencil 1st generation has no double tap or hover: use the Erase tool
-  button instead of double tap. Without a Pencil, turn on *Settings › Finger
-  draws*.
+  button instead of double tap. Editing always needs the Pencil; fingers only
+  navigate.
 
 ### Installing on an iPad over USB (Mac)
 
@@ -62,15 +62,37 @@ Put the data in the app's own folder, *On My iPad › SegPad* (with the iPad
 plugged into a Mac: Finder › the iPad › *Files* tab › drag onto SegPad):
 
 ```
-images/<case>_0000.nii.gz   image (nnU-Net names are matched; plain <case>.nii.gz works too)
-pred/<case>.nii.gz          prediction to correct (optional)
-corrected/<case>.nii.gz     written by SegPad
+images/<series>_0000.nii.gz   image (nnU-Net names are matched; plain <series>.nii.gz works too)
+pred/<series>.nii.gz          prediction to correct (optional)
+labels.json                   segment names (optional; an nnU-Net dataset.json works)
+corrected/<series>.nii.gz     written by SegPad: the full label map
+corrected/<series>.json       written by SegPad: which slices were validated
+corrected/<case>.case.json    written by SegPad when the case is finished
 ```
 
-The app then opens on a **Cases** page: tap a case (or *Next to correct*),
-fix the segmentation, and tap **Save & Next**. Saving writes
-`corrected/<case>.nii.gz` (the prediction is never overwritten), and a corrected
-case reopens from its saved version. Ticks show which cases are done.
+Series of the same case are grouped by the part of the name before the plane
+word: `MB00030_V7_L_20160809_Water_Axial_FSEfw_s4`,
+`..._Water_Coronal_...` and `..._Water_Sagittal_...` form case
+`MB00030_V7_L_20160809`. A case opens with its axial, coronal and sagittal
+series side by side (one per plane), each in the plane it was acquired in and
+with its own prediction and contrast.
+
+Correcting only some slices:
+
+1. Scroll to a slice in any of the three views and fix it with the Pencil.
+2. Tap **Validate** on that view. The slice is marked (green frame, green tick
+   on the slider) and the series is saved at once: the label map to
+   `corrected/<series>.nii.gz` and the validated slice list to
+   `corrected/<series>.json` (0-based voxel indices along `sliceAxis` of the
+   NIfTI file). Tap again to remove the mark.
+3. Repeat in any view, in any order. Edited but not validated slices show an
+   orange tick.
+4. Tap **Next case** when you want to move on: everything is saved and the
+   case is marked done. **Cases** (top left) also saves before going back.
+
+A case reopens from its saved files, with its validated slices marked.
+Finger tap on a view links the views: the other two jump to the slice through
+that point, and dashed lines show where the other views' slices cut this one.
 
 ## Gestures
 
@@ -81,42 +103,38 @@ case reopens from its saved version. Ticks show which cases are done.
 | One finger, drag up/down | Scroll slices |
 | Touch and hold, then drag | Window/level (horizontal = width, vertical = level) |
 | Two fingers | Pinch to zoom, drag to pan |
-| Tap | Move the crosshair; the other views jump to that point |
+| Tap | Link the views: the others jump to the slice through that point |
 | Double tap | Maximise this view / restore the layout |
 | Slider at the bottom of a view | Jump anywhere in the stack |
-| View name (top-left) | Make that view the large one |
+| View name (top-left) | Menu: make it the large view, contrast, jump between validated slices |
+| **Validate** (top-right of a view) | Mark the slice you see as checked and save |
 
-No Pencil? Turn on **Settings › Finger draws**; then one finger draws, two
-fingers zoom and pan, and large ▲/▼ buttons on each view step through slices
-(hold to keep moving). The bottom slider still jumps anywhere.
+Fingers never edit: only the Pencil draws.
 
 The app has its own *On My iPad › SegPad* folder: with the iPad plugged into
 a Mac, drag NIfTI files onto SegPad in Finder's *Files* tab for the iPad.
 
-Magic Keyboard: ↑/↓ slices, ⌘Z / ⇧⌘Z undo/redo, ⌘S save, ⇧⌘S save as,
-⌘O open, ⌘1–⌘5 tools, Tab next segment.
+Magic Keyboard (acts on the large view): ↑/↓ slices, ⌘↩ validate, ⌘Z / ⇧⌘Z
+undo/redo, ⌘S save, ⌘1–⌘4 tools, Tab next segment.
 
 ## Tools
 
-- **Paint**: circular brush (size in mm), optional 3D sphere brush.
+Every tool works on the slice you see, so validated slices stay independent.
+
+- **Paint**: circular brush (size in mm).
 - **Draw**: trace an outline; lifting the Pencil fills it.
 - **Erase**: removes the selected segment only.
-- **Fill**: tap to fill the connected region with similar intensity (2D or 3D).
-- **Threshold**: live preview of an intensity range; *Apply to volume* sets the
-  segment to that range, and the Pencil paints only inside the range.
-- **Masking**: overwrite other segments on/off; restrict any tool to the
-  threshold range.
-- **Clean up**: keep largest island, clear segment.
-- Unlimited undo/redo (bounded at ~300 MB of history).
+- **Fill**: tap to fill the connected region with similar intensity.
+- **Overwrite other segments** on/off.
+- Undo/redo across the three views (bounded at ~300 MB of history).
 
 ## Views and contrast
 
-- Axial, sagittal and coronal views; layouts *1 + 2*, *3 side by side*, or
-  *single*. Radiological display convention (patient right on screen left),
-  oriented from the NIfTI sform/qform like Slicer does for the nearest
-  anatomical planes.
-- Window/level defaults to a robust automatic range; CT images get presets
-  (soft tissue, abdomen, liver, brain, lung, bone).
+- One view per series, in its acquisition plane (the plane across its thickest
+  voxel axis); layouts *1 large + 2 small*, *all side by side*, or *single*.
+  Radiological display convention (patient right on screen left), oriented from
+  the NIfTI sform/qform like Slicer does for the nearest anatomical planes.
+- Window/level per view, defaulting to a robust automatic range.
 - Segment fill opacity and outlines, smooth or nearest-neighbour image display.
 
 ## Files
