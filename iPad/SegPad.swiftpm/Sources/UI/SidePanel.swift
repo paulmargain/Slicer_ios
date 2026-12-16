@@ -25,8 +25,10 @@ struct SidePanel: View {
             HStack {
                 SectionTitle("Segments")
                 Spacer()
-                Button { state.addSegment() } label: {
-                    Image(systemName: "plus.circle.fill").font(.subheadline.weight(.semibold))
+                let anyVisible = state.segments.contains { $0.visible }
+                Button { state.setAllVisible(!anyVisible) } label: {
+                    Label(anyVisible ? "Hide all" : "Show all", systemImage: anyVisible ? "eye.slash" : "eye")
+                        .font(.subheadline.weight(.semibold))
                 }
             }
             VStack(spacing: 4) {
@@ -142,15 +144,12 @@ struct SegmentRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            ColorPicker("", selection: Binding(
-                get: { Color(red: Double(segment.color.x), green: Double(segment.color.y), blue: Double(segment.color.z)) },
-                set: { state.setColor(segment.id, $0) }), supportsOpacity: false)
-                .labelsHidden()
-                .frame(width: 28)
-            TextField("Name", text: $segment.name)
-                .textFieldStyle(.plain)
+            Circle()
+                .fill(Color(red: Double(segment.color.x), green: Double(segment.color.y), blue: Double(segment.color.z)))
+                .frame(width: 18, height: 18)
+            Text(segment.name)
                 .font(.body.weight(selected ? .semibold : .regular))
-                .submitLabel(.done)
+                .lineLimit(1)
             Spacer(minLength: 4)
             Button {
                 state.toggleVisibility(segment.id)

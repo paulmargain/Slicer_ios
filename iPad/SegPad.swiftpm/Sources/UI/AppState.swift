@@ -610,6 +610,11 @@ final class AppState {
         colorsChanged()
     }
 
+    func setAllVisible(_ visible: Bool) {
+        for i in segments.indices { segments[i].visible = visible }
+        colorsChanged()
+    }
+
     func setColor(_ id: Segment.ID, _ color: Color) {
         guard let i = segments.firstIndex(where: { $0.id == id }) else { return }
         let c = UIColor(color)
