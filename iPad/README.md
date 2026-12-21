@@ -94,6 +94,26 @@ A case reopens from its saved files, with its validated slices marked.
 Finger tap on a view links the views: the other two jump to the slice through
 that point, and dashed lines show where the other views' slices cut this one.
 
+## SegPad Dixon
+
+`SegPadDixon.swiftpm` is a separate copy of the app (bundle id
+`org.segpad.SegPadDixon`, own icon and own *On My iPad › SegPad Dixon* folder),
+so it installs next to SegPad without touching it. It has the same tools, but
+only the 3-point Dixon is segmented and validated, always in the sagittal
+plane. The other axial, coronal and sagittal series of the same knee open next
+to it as view-only references, linked to the same position.
+
+```
+images/<case>_3_POINT_DIXON_0000.nii.gz   Dixon image to segment
+pred/<case>_3_POINT_DIXON.nii.gz          prediction (subfolders such as KL_0/ are fine)
+context/<case>_AXIAL_PD_FAT_SAT.nii.gz    references: any file with the same case name
+context/<case>_SAG_PD_FAT_SAT.nii.gz      and a plane word (axial, sag, cor)
+context/<case>_HR_COR_STIR.nii.gz
+corrected/                                written by the app, Dixon only
+```
+
+`<case>` is for example `MB00065_V0_R`. Build it with the `SegPadDixon` scheme.
+
 ## Gestures
 
 | Input | Action |
