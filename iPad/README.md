@@ -112,6 +112,12 @@ context/<case>_HR_COR_STIR.nii.gz
 corrected/                                written by the app, Dixon only
 ```
 
+The slider at the bottom of the Dixon view fades it into the other sagittal
+series, resampled to the same patient position (like the foreground/background
+slider in Slicer). Tap a name, or press B, to switch at once. Segments stay on
+top, edits always go to the Dixon grid, and touch-and-hold contrast acts on
+the image that dominates.
+
 `<case>` is for example `MB00065_V0_R`. Build it with the `SegPadDixon` scheme.
 
 ## Gestures

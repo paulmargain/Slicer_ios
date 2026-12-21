@@ -154,6 +154,7 @@ struct EditorView: View {
             Button("") { state.select(tool: .draw) }.keyboardShortcut("2", modifiers: .command)
             Button("") { state.select(tool: .erase) }.keyboardShortcut("3", modifiers: .command)
             Button("") { state.select(tool: .fill) }.keyboardShortcut("4", modifiers: .command)
+            Button("") { state.toggleBlend() }.keyboardShortcut("b", modifiers: [])
             Button("") { state.selectSegment(offset: 1) }.keyboardShortcut(.tab, modifiers: [])
         }
         .opacity(0)
@@ -225,7 +226,7 @@ struct SlicePane: View {
                 Text(e.left).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 6)
                 Text(e.right).frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 6)
                 Text(e.top).frame(maxHeight: .infinity, alignment: .top).padding(.top, 52)
-                Text(e.bottom).frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 34)
+                Text(e.bottom).frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, state.blendPartner(of: index) == nil ? 34 : 78)
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(.white.opacity(0.55))
@@ -234,6 +235,10 @@ struct SlicePane: View {
             VStack(spacing: 0) {
                 header(pane)
                 Spacer()
+                if let other = state.blendPartner(of: index) {
+                    BlendBar(state: state, first: "Dixon", second: other.title)
+                        .padding(.bottom, 4)
+                }
                 SliceScrubber(state: state, pane: pane)
                     .frame(height: 30)
                     .padding(.horizontal, 10)
@@ -307,6 +312,36 @@ struct SlicePane: View {
             }
         }
         .padding(6)
+    }
+}
+
+/// Fades the Dixon into the other sagittal series. Tapping a name switches to it at once.
+struct BlendBar: View {
+    @Bindable var state: AppState
+    let first: String
+    let second: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            name(first, active: state.blend < 0.5) { state.blend = 0 }
+            Slider(value: $state.blend, in: 0...1)
+                .accessibilityLabel("Fade between \(first) and \(second)")
+            name(second, active: state.blend >= 0.5) { state.blend = 1 }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 4)
+        .background(.black.opacity(0.55), in: Capsule())
+        .frame(maxWidth: 420)
+        .padding(.horizontal, 10)
+    }
+
+    private func name(_ t: String, active: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(t).font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white.opacity(active ? 1 : 0.55))
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

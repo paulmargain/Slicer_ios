@@ -140,6 +140,9 @@ final class AppState {
     var showOutline = true
     var fillOpacity: Float = 0.45
     var showPanel = true
+    /// Fade between the Dixon (0) and the other series of the same orientation (1), like Slicer's
+    /// foreground/background slider.
+    var blend: Double = 0 { didSet { if blend != oldValue { invalidate() } } }
     var adjustingWindowPane: Int?
     /// Linked position (world RAS, mm) set by a finger tap; every pane jumps to it.
     @ObservationIgnored private(set) var worldCursor: SIMD3<Double>?
@@ -217,15 +220,42 @@ final class AppState {
         for v in views.allObjects where v.paneIndex == i { v.setNeedsDisplay() }
     }
 
+    /// The other series with the same orientation as an editable pane, to fade to.
+    func blendPartner(of i: Int) -> SeriesPane? {
+        guard let p = pane(i), p.isEditable else { return nil }
+        return panes.first { $0.id != i && $0.orientation == p.orientation }
+    }
+
+    /// The pane whose image dominates in view `i`; contrast gestures act on it.
+    func contrastPane(for i: Int) -> Int { blend > 0.5 ? blendPartner(of: i)?.id ?? i : i }
+
+    func toggleBlend() { blend = blend > 0.5 ? 0 : 1 }
+
+    private func overlay(for p: SeriesPane, slice: Int) -> SliceRenderer.Overlay? {
+        guard blend > 0, let o = blendPartner(of: p.id) else { return nil }
+        let m = p.mapping
+        let dims = SIMD3<Double>(Double(o.volume.dims.x), Double(o.volume.dims.y), Double(o.volume.dims.z))
+        func texture(_ a: Double, _ b: Double) -> SIMD3<Double> {
+            (o.volume.voxel(world: p.volume.world(m.voxelPoint(a: a, b: b, slice: Double(slice)))) + 0.5) / dims
+        }
+        let t0 = texture(0, 0)
+        return .init(renderer: o.renderer, origin: t0, axisU: texture(Double(m.width), 0) - t0,
+                     axisV: texture(0, Double(m.height)) - t0,
+                     windowLow: o.windowLevel - o.windowWidth / 2, windowHigh: o.windowLevel + o.windowWidth / 2,
+                     weight: Float(blend))
+    }
+
     func render(_ view: SliceMTKView) {
         guard let p = pane(view.paneIndex) else { return }
         let r = p.renderer
         r.syncLabels(p.labelMap)
         if colorsDirty.contains(p.id) { r.updateColors(segments); colorsDirty.remove(p.id) }
         let rect = p.viewport.imageRect(in: view.bounds.size, mapping: p.mapping)
-        r.draw(in: view, .init(mapping: p.mapping, slice: min(max(p.slice, 0), p.depth - 1), imageRect: rect,
+        let slice = min(max(p.slice, 0), p.depth - 1)
+        r.draw(in: view, .init(mapping: p.mapping, slice: slice, imageRect: rect,
                                windowLow: p.windowLevel - p.windowWidth / 2, windowHigh: p.windowLevel + p.windowWidth / 2,
-                               fillOpacity: fillOpacity, outline: showOutline, linear: smoothImage, threshold: nil))
+                               fillOpacity: fillOpacity, outline: showOutline, linear: smoothImage, threshold: nil,
+                               overlay: overlay(for: p, slice: slice)))
     }
 
     func colorsChanged() {
@@ -326,7 +356,7 @@ final class AppState {
         guard let p = pane(i) else { return }
         p.windowWidth = max(width, 1e-3)
         p.windowLevel = level
-        invalidate(pane: i)
+        invalidate()
     }
 
     func autoWindow(_ i: Int) {
@@ -460,6 +490,7 @@ final class AppState {
         panes = newPanes
         primary = 0
         maximized = nil
+        blend = 0
         layout = newPanes.count > 1 ? .onePlusTwo : .single
         currentCase = caseItem
         colorsChanged()

@@ -16,6 +16,11 @@ struct SliceFragmentUniforms {
     var dims: SIMD4<Int32>
     var stepU: SIMD4<Int32>      // voxel step toward screen right
     var stepV: SIMD4<Int32>      // voxel step toward screen bottom
+    // Second image of the same orientation, resampled onto this slice.
+    var origin2: SIMD4<Float>
+    var axisU2: SIMD4<Float>
+    var axisV2: SIMD4<Float>
+    var window2: SIMD4<Float>    // low, high (normalised), weight of the second image, unused
 }
 
 /// GPU side of the viewer: one 3D texture for the image (half float,
@@ -145,6 +150,20 @@ final class SliceRenderer {
         var outline: Bool
         var linear: Bool
         var threshold: ClosedRange<Float>?
+        var overlay: Overlay?
+    }
+
+    /// Another series faded over this one, interpolated at the same patient position.
+    struct Overlay {
+        var renderer: SliceRenderer
+        /// Texture coordinates of the other volume at the slice's top left, and their change across and down it.
+        var origin: SIMD3<Double>
+        var axisU: SIMD3<Double>
+        var axisV: SIMD3<Double>
+        var windowLow: Float
+        var windowHigh: Float
+        /// 0 = only this pane's image, 1 = only the other series.
+        var weight: Float
     }
 
     func draw(in view: MTKView, _ p: DrawParams) {
@@ -181,6 +200,8 @@ final class SliceRenderer {
         stepV[m.vAxis] = m.vFlip ? -1 : 1
 
         let th = p.threshold
+        let ov = p.overlay
+        func v4(_ v: SIMD3<Double>?) -> SIMD4<Float> { v.map { SIMD4(Float($0.x), Float($0.y), Float($0.z), 0) } ?? .zero }
         var u = SliceFragmentUniforms(
             origin: origin, axisU: axisU, axisV: axisV,
             window: SIMD4(normalized(p.windowLow), normalized(p.windowHigh), p.fillOpacity, p.outline ? 1 : 0),
@@ -188,7 +209,10 @@ final class SliceRenderer {
                           th == nil ? 0 : 1, p.linear ? 1 : 0),
             threshColor: SIMD4(0.2, 0.85, 1.0, 0.45),
             dims: SIMD4(Int32(vol.width), Int32(vol.height), Int32(vol.depth), 0),
-            stepU: stepU, stepV: stepV)
+            stepU: stepU, stepV: stepV,
+            origin2: v4(ov?.origin), axisU2: v4(ov?.axisU), axisV2: v4(ov?.axisV),
+            window2: ov.map { SIMD4($0.renderer.normalized($0.windowLow), $0.renderer.normalized($0.windowHigh), $0.weight, 0) }
+                ?? .zero)
 
         enc.setRenderPipelineState(pipeline)
         enc.setVertexBytes(&verts, length: MemoryLayout<SIMD4<Float>>.stride * 4, index: 0)
@@ -196,6 +220,7 @@ final class SliceRenderer {
         enc.setFragmentBuffer(colorBuffer, offset: 0, index: 1)
         enc.setFragmentTexture(vol, index: 0)
         enc.setFragmentTexture(lab, index: 1)
+        enc.setFragmentTexture(ov?.renderer.volumeTexture ?? vol, index: 2)
         enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
     }
 
@@ -223,6 +248,10 @@ final class SliceRenderer {
         int4 dims;
         int4 stepU;
         int4 stepV;
+        float4 origin2;
+        float4 axisU2;
+        float4 axisV2;
+        float4 window2;
     };
 
     vertex VOut sliceVertex(uint vid [[vertex_id]], constant float4 *verts [[buffer(0)]]) {
@@ -237,12 +266,22 @@ final class SliceRenderer {
                                   constant SliceFragmentUniforms &u [[buffer(0)]],
                                   constant float4 *colors [[buffer(1)]],
                                   texture3d<float> vol [[texture(0)]],
-                                  texture3d<uint> lab [[texture(1)]]) {
+                                  texture3d<uint> lab [[texture(1)]],
+                                  texture3d<float> vol2 [[texture(2)]]) {
         constexpr sampler nearestS(filter::nearest, address::clamp_to_edge);
         constexpr sampler linearS(filter::linear, address::clamp_to_edge);
         float3 tc = u.origin.xyz + in.uv.x * u.axisU.xyz + in.uv.y * u.axisV.xyz;
         float v = (u.thresh.w > 0.5) ? vol.sample(linearS, tc).r : vol.sample(nearestS, tc).r;
         float g = saturate((v - u.window.x) / max(u.window.y - u.window.x, 1e-6f));
+        if (u.window2.z > 0.0) {
+            float3 t2 = u.origin2.xyz + in.uv.x * u.axisU2.xyz + in.uv.y * u.axisV2.xyz;
+            // Outside the other series' field of view, keep this image.
+            if (all(t2 >= 0.0) && all(t2 <= 1.0)) {
+                float v2 = vol2.sample(linearS, t2).r;
+                float g2 = saturate((v2 - u.window2.x) / max(u.window2.y - u.window2.x, 1e-6f));
+                g = mix(g, g2, u.window2.z);
+            }
+        }
         float3 rgb = float3(g);
 
         if (u.thresh.z > 0.5 && v >= u.thresh.x && v <= u.thresh.y) {

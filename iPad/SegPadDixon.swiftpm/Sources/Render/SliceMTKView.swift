@@ -310,17 +310,17 @@ final class SliceMTKView: MTKView, UIGestureRecognizerDelegate, UIPencilInteract
     }
 
     @objc private func handleWindow(_ g: UILongPressGestureRecognizer) {
-        guard let s = state, let pn = pane else { return }
+        guard let s = state, let pn = s.pane(s.contrastPane(for: paneIndex)) else { return }
         let p = g.location(in: self)
         switch g.state {
         case .began:
             windowStart = (pn.windowWidth, pn.windowLevel, p)
-            s.adjustingWindowPane = paneIndex
+            s.adjustingWindowPane = pn.id
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         case .changed:
             guard let w0 = windowStart else { return }
-            let k = s.windowSensitivity(paneIndex)
-            s.setWindow(paneIndex, width: w0.width + Float(p.x - w0.point.x) * k * 2,
+            let k = s.windowSensitivity(pn.id)
+            s.setWindow(pn.id, width: w0.width + Float(p.x - w0.point.x) * k * 2,
                         level: w0.level - Float(p.y - w0.point.y) * k)
         default:
             windowStart = nil
