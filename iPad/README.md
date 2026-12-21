@@ -73,9 +73,10 @@ corrected/<case>.case.json    written by SegPad when the case is finished
 Series of the same case are grouped by the part of the name before the plane
 word: `MB00030_V7_L_20160809_Water_Axial_FSEfw_s4`,
 `..._Water_Coronal_...` and `..._Water_Sagittal_...` form case
-`MB00030_V7_L_20160809`. A case opens with its axial, coronal and sagittal
-series side by side (one per plane), each in the plane it was acquired in and
-with its own prediction and contrast.
+`MB00030_V7_L_20160809`. A case opens with its sagittal series in the large
+view (on top in portrait, on the left in landscape) and the axial and coronal
+series in the small ones, each in the plane it was acquired in and with its own
+prediction and contrast.
 
 Correcting only some slices:
 

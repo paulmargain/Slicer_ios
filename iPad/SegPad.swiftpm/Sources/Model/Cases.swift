@@ -2,7 +2,8 @@ import Foundation
 
 /// The anatomical plane a series was acquired in, read from its file name.
 enum SeriesPlane: String, Codable, CaseIterable, Comparable {
-    case axial, coronal, sagittal
+    /// In display order: the first plane of a case gets the large view.
+    case sagittal, axial, coronal
 
     var orientation: SliceOrientation {
         switch self {
