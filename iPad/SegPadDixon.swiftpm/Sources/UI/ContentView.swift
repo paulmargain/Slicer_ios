@@ -175,7 +175,34 @@ struct CaseListView: View {
     @State private var filter = ""
 
     private var shown: [CaseItem] {
-        filter.isEmpty ? state.cases : state.cases.filter { $0.name.localizedCaseInsensitiveContains(filter) }
+        filter.isEmpty ? state.filteredCases
+            : state.filteredCases.filter { $0.name.localizedCaseInsensitiveContains(filter) }
+    }
+
+    /// KL folders in list order, "" for cases without one.
+    private func groups(_ cases: [CaseItem]) -> [(key: String, cases: [CaseItem])] {
+        var out: [(key: String, cases: [CaseItem])] = []
+        for c in cases {
+            let k = c.group ?? ""
+            if out.last?.key == k { out[out.count - 1].cases.append(c) } else { out.append((k, [c])) }
+        }
+        return out
+    }
+
+    private func title(_ key: String) -> String { CaseItem.groupTitle(key.isEmpty ? nil : key) }
+
+    private func folderButton(_ name: String, key: String?, cases: [CaseItem]) -> some View {
+        let on = state.groupFilter == key
+        return Button { state.groupFilter = key } label: {
+            VStack(spacing: 2) {
+                Label(name, systemImage: key == nil ? "square.stack" : "folder").font(.subheadline.weight(.semibold))
+                Text("\(cases.filter(\.isDone).count)/\(cases.count) done").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(on ? Color.accentColor.opacity(0.35) : Color(white: 0.15), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(on ? Color.accentColor : .clear, lineWidth: 2))
+        }
+        .buttonStyle(.plain)
     }
 
     var body: some View {
@@ -189,7 +216,7 @@ struct CaseListView: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if let next = state.cases.first(where: { !$0.isDone }) {
+                if let next = state.filteredCases.first(where: { !$0.isDone }) {
                     Button {
                         state.openCase(next)
                     } label: {
@@ -210,43 +237,61 @@ struct CaseListView: View {
             ProgressView(value: Double(done), total: Double(max(state.cases.count, 1)))
                 .padding(.horizontal, 24)
 
+            let folders = groups(state.cases)
+            if folders.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        folderButton("All", key: nil, cases: state.cases)
+                        ForEach(folders, id: \.key) { g in folderButton(title(g.key), key: g.key, cases: g.cases) }
+                    }
+                    .padding(.horizontal, 24).padding(.vertical, 2)
+                }
+                .padding(.top, 14)
+            }
+
             TextField("Search cases", text: $filter)
                 .textFieldStyle(.roundedBorder)
                 .padding(.horizontal, 24).padding(.vertical, 12)
 
-            List(shown) { c in
-                Button {
-                    state.openCase(c)
-                } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: c.isDone ? "checkmark.circle.fill" : (c.validatedCount > 0 ? "circle.lefthalf.filled" : "circle"))
-                            .font(.title2)
-                            .foregroundStyle(c.isDone ? Color.green : (c.validatedCount > 0 ? Color.orange : Color.secondary))
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(c.name).font(.body.weight(.medium))
-                            HStack(spacing: 8) {
-                                ForEach(c.series) { s in
-                                    HStack(spacing: 4) {
-                                        Circle().fill(s.plane?.orientation.tint ?? .gray).frame(width: 7, height: 7)
-                                        Text(s.title)
-                                        if s.validatedCount > 0 {
-                                            Text("\(s.validatedCount)✓").foregroundStyle(.green)
-                                        } else if s.isDixon && s.predictionURL == nil && !s.isCorrected {
-                                            Text("no pred").foregroundStyle(.orange)
+            List {
+                ForEach(groups(shown), id: \.key) { g in
+                    Section("\(title(g.key)) · \(g.cases.count) cases") {
+                        ForEach(g.cases) { c in
+                            Button {
+                                state.openCase(c)
+                            } label: {
+                                HStack(spacing: 14) {
+                                    Image(systemName: c.isDone ? "checkmark.circle.fill" : (c.validatedCount > 0 ? "circle.lefthalf.filled" : "circle"))
+                                        .font(.title2)
+                                        .foregroundStyle(c.isDone ? Color.green : (c.validatedCount > 0 ? Color.orange : Color.secondary))
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(c.name).font(.body.weight(.medium))
+                                        HStack(spacing: 8) {
+                                            ForEach(c.series) { s in
+                                                HStack(spacing: 4) {
+                                                    Circle().fill(s.plane?.orientation.tint ?? .gray).frame(width: 7, height: 7)
+                                                    Text(s.title)
+                                                    if s.validatedCount > 0 {
+                                                        Text("\(s.validatedCount)✓").foregroundStyle(.green)
+                                                    } else if s.isDixon && s.predictionURL == nil && !s.isCorrected {
+                                                        Text("no pred").foregroundStyle(.orange)
+                                                    }
+                                                }
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                            }
                                         }
                                     }
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                                 }
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                         }
-                        Spacer()
-                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                     }
-                    .padding(.vertical, 6)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
             }
             .listStyle(.plain)
             .refreshable { state.refreshCases() }

@@ -59,6 +59,11 @@ struct CaseItem: Identifiable, Hashable {
     var series: [SeriesItem]
     /// Set when the case was left with "Next case".
     var isDone: Bool
+    /// Folder of the prediction inside pred/ (such as "KL_2"), or nil when there is none.
+    var group: String?
+
+    /// "KL_2" → "KL 2"; cases without a KL folder come last.
+    static func groupTitle(_ g: String?) -> String { g?.replacingOccurrences(of: "_", with: " ") ?? "No prediction" }
 
     var validatedCount: Int { series.reduce(0) { $0 + $1.validatedCount } }
     var doneURL: URL { CaseLibrary.correctedFolder.appendingPathComponent(name + ".case.json") }
@@ -247,8 +252,17 @@ enum CaseLibrary {
             }
             var c = CaseItem(name: name, series: sorted, isDone: false)
             c.isDone = isDone(c.doneURL)
+            if let folder = sorted.first(where: \.isDixon)?.predictionURL?.deletingLastPathComponent().lastPathComponent,
+               !predictionFolders.contains(folder) { c.group = folder }
             return c
         }
-        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        .sorted {
+            if $0.group != $1.group {
+                guard let a = $0.group else { return false }
+                guard let b = $1.group else { return true }
+                return a.localizedStandardCompare(b) == .orderedAscending
+            }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
     }
 }

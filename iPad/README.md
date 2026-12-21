@@ -118,6 +118,10 @@ slider in Slicer). Tap a name, or press B, to switch at once. Segments stay on
 top, edits always go to the Dixon grid, and touch-and-hold contrast acts on
 the image that dominates.
 
+The case list is sorted into the subfolders of `pred/` (`KL_0/` … `KL_4/`,
+`KL_unknown/`); cases without a prediction come last. Pick a folder at the top
+of the list and *Next case* stays inside it.
+
 `<case>` is for example `MB00065_V0_R`. Build it with the `SegPadDixon` scheme.
 
 ## Gestures
