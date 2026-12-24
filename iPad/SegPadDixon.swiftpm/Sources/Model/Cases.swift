@@ -35,7 +35,10 @@ struct SeriesItem: Identifiable, Hashable {
     /// Only the Dixon series is segmented and validated; the others are shown for reference.
     let isDixon: Bool
     let imageURL: URL
+    /// The prediction to correct: v2 (pred_v2/) if there is one, else v1 (pred/).
     let predictionURL: URL?
+    /// The first prediction (pred/), kept for checking only. Nil when it is the one being corrected.
+    let v1URL: URL?
     /// corrected/<name>.nii.gz: the full label map, written on every Validate.
     let correctedURL: URL
     /// corrected/<name>.json: which slices were validated.
@@ -48,8 +51,9 @@ struct SeriesItem: Identifiable, Hashable {
         return plane?.rawValue.capitalized ?? name
     }
 
-    /// What to load as the segmentation: the saved correction if there is one, else the prediction.
-    var segmentationToLoad: URL? { isCorrected ? correctedURL : predictionURL }
+    /// "v2" or "v1": written to the progress file, so a correction made on v1 is recognised later.
+    var predictionVersion: String { isV2 ? "v2" : "v1" }
+    var isV2: Bool
 }
 
 /// One knee to correct: the Dixon series plus the axial, coronal and sagittal series of the same visit.
@@ -63,7 +67,7 @@ struct CaseItem: Identifiable, Hashable {
     var group: String?
 
     /// "KL_2" → "KL 2"; cases without a KL folder come last.
-    static func groupTitle(_ g: String?) -> String { g?.replacingOccurrences(of: "_", with: " ") ?? "No prediction" }
+    static func groupTitle(_ g: String?) -> String { g?.replacingOccurrences(of: "_", with: " ") ?? "No KL folder" }
 
     var validatedCount: Int { series.reduce(0) { $0 + $1.validatedCount } }
     var doneURL: URL { CaseLibrary.correctedFolder.appendingPathComponent(name + ".case.json") }
@@ -78,6 +82,8 @@ struct SeriesProgress: Codable {
     var sliceCount: Int
     var validatedSlices: [Int]
     var editedSlices: [Int]
+    /// Prediction that the untouched slices come from. Files written before v2 existed have none (= v1).
+    var base: String?
     var updated: Date
 }
 
@@ -92,6 +98,8 @@ struct CaseStatus: Codable {
 ///   images/<case>_3_POINT_DIXON_0000.nii.gz                 the Dixon image to segment (sagittal)
 ///   context/<case>_AXIAL_…, _SAG_…, _HR_COR_….nii.gz        other series of the same knee, view only
 ///   pred/<series>.nii.gz                                    the prediction to correct (optional)
+///   pred_v2/<series>.nii.gz                                 a newer prediction: corrected instead of pred/,
+///                                                           which can then still be shown for checking
 ///   corrected/<series>.nii.gz + .json                       written by SegPad
 ///   labels.json                                             optional segment names (nnU-Net dataset.json works)
 /// Series of the same case share the part of the name before the plane or Dixon words,
@@ -103,7 +111,8 @@ enum CaseLibrary {
     static var correctedFolder: URL { root.appendingPathComponent("corrected", isDirectory: true) }
 
     private static let predictionFolders = ["pred", "preds", "prediction", "predictions", "labels", "labelsTr", "seg", "segmentations"]
-    private static let skipFolders = Set(["corrected"]).union(predictionFolders)
+    private static let v2Folder = "pred_v2"
+    private static let skipFolders = Set(["corrected", v2Folder]).union(predictionFolders)
     /// Contrast words dropped from the end of a case name ("..._Water_Axial_..." → "...").
     private static let contrastWords: Set<String> = ["water", "fat", "inphase", "outphase", "in", "out", "wat", "hr", "pd", "t1", "t2", "fs", "stir", "dixon", "3", "point"]
 
@@ -212,6 +221,11 @@ enum CaseLibrary {
                 for f in niftiFiles(in: sub) { predictions[key(f, isImage: false)] = f }
             }
         }
+        var predictionsV2: [String: URL] = [:]
+        let v2Root = root.appendingPathComponent(v2Folder, isDirectory: true)
+        for dir in [v2Root] + subfolders(of: v2Root) {
+            for f in niftiFiles(in: dir) { predictionsV2[key(f, isImage: false)] = f }
+        }
         var corrected: Set<String> = []
         for f in niftiFiles(in: correctedFolder) { corrected.insert(key(f, isImage: false)) }
 
@@ -232,9 +246,11 @@ enum CaseLibrary {
             seen.insert(k)
             let ext = img.lastPathComponent.lowercased().hasSuffix(".gz") ? ".nii.gz" : ".nii"
             let (caseName, plane, isDixon) = caseKey(series: k)
-            var item = SeriesItem(name: k, plane: plane, isDixon: isDixon, imageURL: img, predictionURL: predictions[k],
+            var item = SeriesItem(name: k, plane: plane, isDixon: isDixon, imageURL: img,
+                                  predictionURL: predictionsV2[k] ?? predictions[k],
+                                  v1URL: predictionsV2[k] == nil ? nil : predictions[k],
                                   correctedURL: correctedFolder.appendingPathComponent(k + ext),
-                                  isCorrected: corrected.contains(k), validatedCount: 0)
+                                  isCorrected: corrected.contains(k), validatedCount: 0, isV2: predictionsV2[k] != nil)
             if isDixon { item.validatedCount = loadProgress(item.progressURL)?.validatedSlices.count ?? 0 }
             byCase[caseName, default: []].append(item)
         }
@@ -252,8 +268,10 @@ enum CaseLibrary {
             }
             var c = CaseItem(name: name, series: sorted, isDone: false)
             c.isDone = isDone(c.doneURL)
-            if let folder = sorted.first(where: \.isDixon)?.predictionURL?.deletingLastPathComponent().lastPathComponent,
-               !predictionFolders.contains(folder) { c.group = folder }
+            // The KL folders are those of pred/, also when pred_v2/ has none.
+            if let dixon = sorted.first(where: \.isDixon),
+               let folder = (dixon.v1URL ?? dixon.predictionURL)?.deletingLastPathComponent().lastPathComponent,
+               folder != v2Folder, !predictionFolders.contains(folder) { c.group = folder }
             return c
         }
         .sorted {

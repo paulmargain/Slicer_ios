@@ -107,6 +107,7 @@ to it as view-only references, linked to the same position.
 ```
 images/<case>_3_POINT_DIXON_0000.nii.gz   Dixon image to segment
 pred/<case>_3_POINT_DIXON.nii.gz          prediction (subfolders such as KL_0/ are fine)
+pred_v2/<case>_3_POINT_DIXON.nii.gz       newer prediction to correct instead (optional)
 context/<case>_AXIAL_PD_FAT_SAT.nii.gz    references: any file with the same case name
 context/<case>_SAG_PD_FAT_SAT.nii.gz      and a plane word (axial, sag, cor)
 context/<case>_HR_COR_STIR.nii.gz
@@ -119,8 +120,17 @@ slider in Slicer). Tap a name, or press B, to switch at once. Segments stay on
 top, edits always go to the Dixon grid, and touch-and-hold contrast acts on
 the image that dominates.
 
+With a `pred_v2/` folder, every case opens on v2, and **v1 | v2** at the top of
+the Dixon view (or V) shows the original `pred/` for checking. v1 is view only.
+A knee corrected on v1 keeps its validated and edited slices; its other slices
+come from v2. `base` in `corrected/<series>.json` says which prediction the
+untouched slices come from (none = v1).
+
+**Lock** next to *Validate* (or L) keeps the Dixon on its slice: scrolling, the
+slice bar, linked taps and undo cannot move it until it is unlocked.
+
 The case list is sorted into the subfolders of `pred/` (`KL_0/` … `KL_4/`,
-`KL_unknown/`); cases without a prediction come last. Pick a folder at the top
+`KL_unknown/`); cases without a KL folder come last. Pick a folder at the top
 of the list and *Next case* stays inside it.
 
 `<case>` is for example `MB00065_V0_R`. Build it with the `SegPadDixon` scheme.

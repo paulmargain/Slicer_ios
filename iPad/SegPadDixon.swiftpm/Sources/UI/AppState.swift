@@ -66,7 +66,15 @@ final class SeriesPane: Identifiable {
     let id: Int
     let item: SeriesItem?
     @ObservationIgnored let volume: ImageVolume
+    /// The segmentation being corrected: the only one that is edited and saved.
     @ObservationIgnored let labelMap: LabelMap
+    /// The untouched v1 prediction, shown instead of `labelMap` while checking. Never edited or saved.
+    @ObservationIgnored var v1Map: LabelMap?
+    /// Showing v1 (view only). Every case opens on v2.
+    var showsV1 = false
+    /// Keeps the current slice in place until it is unlocked.
+    var isLocked = false
+    var displayedMap: LabelMap { showsV1 ? v1Map ?? labelMap : labelMap }
     @ObservationIgnored let renderer: SliceRenderer
     @ObservationIgnored let mapping: SliceMapping
     @ObservationIgnored let viewport = Viewport()
@@ -115,7 +123,8 @@ final class SeriesPane: Identifiable {
     var progress: SeriesProgress {
         SeriesProgress(series: item?.name ?? volume.name, plane: (item?.plane?.rawValue ?? orientation.title.lowercased()),
                        sliceAxis: mapping.nAxis, sliceCount: mapping.depth,
-                       validatedSlices: validated.sorted(), editedSlices: edited.sorted(), updated: Date())
+                       validatedSlices: validated.sorted(), editedSlices: edited.sorted(),
+                       base: item?.predictionVersion, updated: Date())
     }
 }
 
@@ -248,7 +257,7 @@ final class AppState {
     func render(_ view: SliceMTKView) {
         guard let p = pane(view.paneIndex) else { return }
         let r = p.renderer
-        r.syncLabels(p.labelMap)
+        r.syncLabels(p.displayedMap)
         if colorsDirty.contains(p.id) { r.updateColors(segments); colorsDirty.remove(p.id) }
         let rect = p.viewport.imageRect(in: view.bounds.size, mapping: p.mapping)
         let slice = min(max(p.slice, 0), p.depth - 1)
@@ -265,11 +274,38 @@ final class AppState {
 
     // MARK: - Navigation
 
+    /// Every slice change goes through here, so that a locked slice stays where it is.
+    @discardableResult
+    private func move(_ p: SeriesPane, to s: Int, quiet: Bool = false) -> Bool {
+        let s = min(max(s, 0), p.depth - 1)
+        guard s != p.slice else { return true }
+        if p.isLocked {
+            if !quiet { showToast("Slice \(p.displaySlice.0) is locked: tap Locked to change slice") }
+            return false
+        }
+        p.slice = s
+        return true
+    }
+
+    func toggleLock(_ i: Int) {
+        guard let p = pane(i), p.isEditable else { return }
+        p.isLocked.toggle()
+        showToast(p.isLocked ? "Locked on slice \(p.displaySlice.0)" : "Slice unlocked")
+    }
+
+    /// Switches between the segmentation being corrected (v2) and the original v1 prediction, for checking.
+    func showV1(_ i: Int, _ on: Bool) {
+        guard let p = pane(i), p.v1Map != nil, p.showsV1 != on else { return }
+        endStroke()
+        p.showsV1 = on
+        p.displayedMap.markAllDirty()
+        invalidate(pane: i)
+    }
+
     /// Positive steps move toward Superior / Anterior / Left (+ world direction).
     func scroll(_ i: Int, by steps: Int) {
         guard let p = pane(i), steps != 0 else { return }
-        let s = min(max(p.slice + steps * p.mapping.nSign, 0), p.depth - 1)
-        if s != p.slice { p.slice = s; invalidate() }
+        if move(p, to: p.slice + steps * p.mapping.nSign) { invalidate() }
     }
 
     /// Jumps to a fraction (0 = first, 1 = last) of the slice range, in display order.
@@ -277,13 +313,12 @@ final class AppState {
         guard let p = pane(i) else { return }
         let n = Int((min(max(f, 0), 1) * Double(p.depth - 1)).rounded())
         let s = p.mapping.nSign > 0 ? n : p.depth - 1 - n
-        if s != p.slice { p.slice = s; invalidate() }
+        if move(p, to: s) { invalidate() }
     }
 
     func goTo(_ i: Int, slice s: Int) {
         guard let p = pane(i) else { return }
-        p.slice = min(max(s, 0), p.depth - 1)
-        invalidate()
+        if move(p, to: s) { invalidate() }
     }
 
     /// Steps to the previous/next validated slice of a pane.
@@ -304,7 +339,7 @@ final class AppState {
         for other in panes where other.id != i {
             let (_, s) = other.mapping.planePoint(voxel: other.volume.voxel(world: w))
             let k = Int(s.rounded())
-            if k >= 0 && k < other.depth { other.slice = k }
+            if k >= 0 && k < other.depth { move(other, to: k, quiet: true) }
         }
         invalidate()
     }
@@ -410,40 +445,63 @@ final class AppState {
         let (volumeURL, segURL) = Loader.splitVolumeAndSegmentation(urls)
         runBusy("Opening \(volumeURL.lastPathComponent)…") {
             let pane = try await self.loadPane(index: 0, item: nil, imageURL: volumeURL, segmentationURL: segURL)
-            self.install(panes: [pane.0], loaded: [pane.1], caseItem: nil)
-            pane.0.saveURL = segURL
+            self.install([pane], caseItem: nil)
+            pane.pane.saveURL = segURL
             self.volumeURL = volumeURL
             self.addRecent(volumeURL: volumeURL, segmentationURL: segURL)
         }
     }
 
-    private func loadPane(index: Int, item: SeriesItem?, imageURL: URL, segmentationURL: URL?) async throws
-        -> (SeriesPane, LoadedSegmentation?) {
+    /// A pane and the label maps read for it, before they share one list of segments.
+    private struct LoadedPane {
+        var pane: SeriesPane
+        var segmentation: LoadedSegmentation?
+        /// A correction made on v1: only its validated and edited slices are kept, on top of `segmentation` (v2).
+        var earlier: LoadedSegmentation?
+        var earlierProgress: SeriesProgress?
+        var v1: LoadedSegmentation?
+    }
+
+    private func loadPane(index: Int, item: SeriesItem?, imageURL: URL, segmentationURL: URL?) async throws -> LoadedPane {
         let volume = try await Task.detached(priority: .userInitiated) {
             try Loader.loadVolume(imageURL)
         }.value
-        var seg: LoadedSegmentation?
-        if let segmentationURL {
-            seg = try await Task.detached(priority: .userInitiated) {
-                try Loader.loadSegmentation(segmentationURL, for: volume)
+        func labels(_ url: URL?) async throws -> LoadedSegmentation? {
+            guard let url else { return nil }
+            return try await Task.detached(priority: .userInitiated) {
+                try Loader.loadSegmentation(url, for: volume)
             }.value
         }
+        var segURL = segmentationURL, earlierURL: URL?
+        let progress = item.flatMap { CaseLibrary.loadProgress($0.progressURL) }
+        if let item, item.isDixon, item.isCorrected {
+            // Without a progress file there is no telling which slices were corrected: keep the whole file.
+            if item.isV2, let progress, progress.base != "v2" {
+                earlierURL = item.correctedURL
+            } else {
+                segURL = item.correctedURL
+            }
+        }
+        let seg = try await labels(segURL)
+        let earlier = try await labels(earlierURL)
+        let v1 = try await labels(item?.v1URL)
         let r = try renderer(index)
         try r.load(volume: volume)
         let lm = LabelMap(dims: volume.dims, data: seg?.labels)
         let o = item?.isDixon == true ? .sagittal
             : SliceMapping.nativeOrientation(of: volume, hint: item?.plane?.orientation)
         let pane = SeriesPane(id: index, item: item, volume: volume, labelMap: lm, renderer: r, orientation: o)
-        if let item, let prog = CaseLibrary.loadProgress(item.progressURL),
-           prog.sliceAxis == pane.mapping.nAxis {
+        if let prog = progress, prog.sliceAxis == pane.mapping.nAxis {
             pane.validated = Set(prog.validatedSlices.filter { $0 >= 0 && $0 < pane.depth })
             pane.edited = Set(prog.editedSlices.filter { $0 >= 0 && $0 < pane.depth })
         }
-        return (pane, seg)
+        return LoadedPane(pane: pane, segmentation: seg, earlier: earlier,
+                          earlierProgress: earlier == nil ? nil : progress, v1: v1)
     }
 
     /// Puts loaded panes on screen with one shared list of segments.
-    private func install(panes newPanes: [SeriesPane], loaded: [LoadedSegmentation?], caseItem: CaseItem?) {
+    private func install(_ loaded: [LoadedPane], caseItem: CaseItem?) {
+        let newPanes = loaded.map(\.pane)
         panes = []
         // Segments: names from labels.json, then any other value found in the files.
         var segs: [Segment] = []
@@ -461,9 +519,8 @@ final class AppState {
             return label
         }
         for (v, n) in CaseLibrary.labelNames() { _ = ensure(v, name: n) }
-        for (p, seg) in zip(newPanes, loaded) {
-            guard let seg else { continue }
-            // Map this file's internal labels to the shared ones.
+        // Maps a file's internal labels to the shared ones.
+        func toShared(_ map: LabelMap, _ seg: LoadedSegmentation) {
             var lut = [UInt8](repeating: 0, count: 256)
             var identity = true
             for s in seg.segments {
@@ -472,12 +529,28 @@ final class AppState {
                 if g != s.label { identity = false }
             }
             if !identity {
-                p.labelMap.data.withUnsafeMutableBufferPointer { d in
+                map.data.withUnsafeMutableBufferPointer { d in
                     for k in 0..<d.count where d[k] != 0 { d[k] = lut[Int(d[k])] }
                 }
-                p.labelMap.markAllDirty()
+                map.markAllDirty()
             }
-            if let w = seg.warning { showToast(w) }
+        }
+        for l in loaded {
+            let p = l.pane
+            if let seg = l.segmentation {
+                toShared(p.labelMap, seg)
+                if let w = seg.warning { showToast(w) }
+            }
+            if let e = l.earlier, let prog = l.earlierProgress, (0...2).contains(prog.sliceAxis) {
+                let map = LabelMap(dims: p.volume.dims, data: e.labels)
+                toShared(map, e)
+                for s in Set(prog.validatedSlices + prog.editedSlices) { p.labelMap.copySlice(s, axis: prog.sliceAxis, from: map) }
+            }
+            if let v = l.v1 {
+                let map = LabelMap(dims: p.volume.dims, data: v.labels)
+                toShared(map, v)
+                p.v1Map = map
+            }
         }
         if segs.isEmpty { _ = ensure(1) }
         segs.sort { $0.fileValue < $1.fileValue }
@@ -521,15 +594,15 @@ final class AppState {
             for s in c.series where picked.count < 4 {
                 if !picked.contains(where: { $0.isDixon == s.isDixon && $0.plane == s.plane }) { picked.append(s) }
             }
-            var loaded: [(SeriesPane, LoadedSegmentation?)] = []
+            var loaded: [LoadedPane] = []
             for (i, s) in picked.enumerated() {
                 self.busyMessage = "Opening \(s.title)…"
                 let p = try await self.loadPane(index: i, item: s, imageURL: s.imageURL,
-                                                segmentationURL: s.isDixon ? s.segmentationToLoad : nil)
-                if s.isDixon { p.0.saveURL = s.correctedURL }
+                                                segmentationURL: s.isDixon ? s.predictionURL : nil)
+                if s.isDixon { p.pane.saveURL = s.correctedURL }
                 loaded.append(p)
             }
-            self.install(panes: loaded.map(\.0), loaded: loaded.map(\.1), caseItem: c)
+            self.install(loaded, caseItem: c)
         }
     }
 
@@ -574,7 +647,7 @@ final class AppState {
             }.value
             p.labelMap.data = seg.labels
             p.labelMap.markAllDirty()
-            self.install(panes: [p], loaded: [seg], caseItem: nil)
+            self.install([LoadedPane(pane: p, segmentation: seg)], caseItem: nil)
             p.saveURL = url
             p.isDirty = false
             if let vURL = self.volumeURL { self.addRecent(volumeURL: vURL, segmentationURL: url) }
@@ -689,6 +762,7 @@ final class AppState {
 
     func beginStroke(_ i: Int, at q: CGPoint, force: CGFloat?) {
         if let p = pane(i), !p.isEditable { showToast("\(p.title) is for reference: segment on the Dixon"); return }
+        if pane(i)?.showsV1 == true { showToast("v1 is for checking only: switch to v2 to edit"); return }
         guard let p = pane(i), let rules = currentRules(for: tool) else {
             if selectedSegment == nil { showToast("Pick a segment first") }
             return
@@ -775,6 +849,7 @@ final class AppState {
     /// Marks the pane's current slice as checked (or unmarks it) and saves the series right away.
     func toggleValidated(_ i: Int) {
         guard let p = pane(i), p.isEditable else { return }
+        if p.showsV1 { showToast("v1 is for checking only: switch to v2 to validate"); return }
         let n = p.displaySlice.0
         if p.validated.contains(p.slice) {
             p.validated.remove(p.slice)
@@ -808,23 +883,30 @@ final class AppState {
         p.isDirty = true
     }
 
+    /// Shows the slice an undo or redo changes. False when a locked slice is in the way.
+    private func reveal(_ step: UndoStep, in p: SeriesPane) -> Bool {
+        if let s = step.slice, !move(p, to: s) { return false }
+        showV1(p.id, false)
+        return true
+    }
+
     func undo() {
-        guard let step = undoStack.popLast(), let p = pane(step.pane) else { return }
+        guard let step = undoStack.last, let p = pane(step.pane), reveal(step, in: p) else { return }
+        undoStack.removeLast()
         step.record.apply(to: p.labelMap, undo: true)
         redoStack.append(step)
         undoCount = undoStack.count; redoCount = redoStack.count
         p.isDirty = true
-        if let s = step.slice, p.slice != s { p.slice = s }
         invalidate()
     }
 
     func redo() {
-        guard let step = redoStack.popLast(), let p = pane(step.pane) else { return }
+        guard let step = redoStack.last, let p = pane(step.pane), reveal(step, in: p) else { return }
+        redoStack.removeLast()
         step.record.apply(to: p.labelMap, undo: false)
         undoStack.append(step)
         undoCount = undoStack.count; redoCount = redoStack.count
         p.isDirty = true
-        if let s = step.slice, p.slice != s { p.slice = s }
         invalidate()
     }
 

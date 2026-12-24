@@ -155,6 +155,8 @@ struct EditorView: View {
             Button("") { state.select(tool: .erase) }.keyboardShortcut("3", modifiers: .command)
             Button("") { state.select(tool: .fill) }.keyboardShortcut("4", modifiers: .command)
             Button("") { state.toggleBlend() }.keyboardShortcut("b", modifiers: [])
+            Button("") { state.toggleLock(state.maximized ?? state.primary) }.keyboardShortcut("l", modifiers: [])
+            Button("") { state.showV1(state.primary, !(state.primaryPane?.showsV1 ?? false)) }.keyboardShortcut("v", modifiers: [])
             Button("") { state.selectSegment(offset: 1) }.keyboardShortcut(.tab, modifiers: [])
         }
         .opacity(0)
@@ -234,6 +236,14 @@ struct SlicePane: View {
 
             VStack(spacing: 0) {
                 header(pane)
+                if pane.showsV1 {
+                    Text("v1 prediction · view only, your corrections are on v2")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(Color.purple.opacity(0.85), in: Capsule())
+                        .foregroundStyle(.white)
+                        .allowsHitTesting(false)
+                }
                 Spacer()
                 if let other = state.blendPartner(of: index) {
                     BlendBar(state: state, first: "Dixon", second: other.title)
@@ -286,10 +296,35 @@ struct SlicePane: View {
                 .background(.black.opacity(0.5), in: Capsule())
             }
             .foregroundStyle(.white)
+            if pane.v1Map != nil {
+                Picker("Prediction", selection: Binding(get: { pane.showsV1 }, set: { state.showV1(index, $0) })) {
+                    Text("v1").tag(true)
+                    Text("v2").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 104)
+                .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+            }
             Spacer(minLength: 4)
             if pane.item != nil && !pane.isEditable {
                 Text("Reference").font(.caption).foregroundStyle(.white.opacity(0.55)).padding(.trailing, 6)
             } else if pane.item != nil {
+                Button {
+                    state.toggleLock(index)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: pane.isLocked ? "lock.fill" : "lock.open")
+                        Text(pane.isLocked ? "Locked" : "Lock")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1).fixedSize()
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(pane.isLocked ? Color.orange.opacity(0.9) : Color.black.opacity(0.55), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(pane.isLocked ? 0 : 0.4), lineWidth: 1))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(pane.isLocked ? "Unlock slice" : "Lock slice")
                 Button {
                     state.toggleValidated(index)
                 } label: {

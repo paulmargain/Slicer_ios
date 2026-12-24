@@ -48,6 +48,24 @@ final class LabelMap: @unchecked Sendable {
         }
     }
 
+    /// Copies one slice along `axis` (0 = i, 1 = j, 2 = k) from a map of the same size.
+    func copySlice(_ s: Int, axis: Int, from other: LabelMap) {
+        guard other.dims == dims, s >= 0, s < dims[axis] else { return }
+        var lo = SIMD3<Int>.zero, hi = dims &- 1
+        lo[axis] = s; hi[axis] = s
+        data.withUnsafeMutableBufferPointer { d in
+            other.data.withUnsafeBufferPointer { o in
+                for k in lo.z...hi.z {
+                    for j in lo.y...hi.y {
+                        let row = dims.x * (j + dims.y * k)
+                        for i in lo.x...hi.x { d[row + i] = o[row + i] }
+                    }
+                }
+            }
+        }
+        markDirty(lo: lo, hi: hi)
+    }
+
     func markAllDirty() { markDirty(lo: .zero, hi: dims &- 1) }
 
     func takeDirtyRegion() -> (SIMD3<Int>, SIMD3<Int>)? {

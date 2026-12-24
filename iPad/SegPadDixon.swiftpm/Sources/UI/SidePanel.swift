@@ -129,6 +129,7 @@ struct SidePanel: View {
                 Text("Double tap: full screen")
                 if state.currentCase != nil {
                     Text("Only the Dixon is edited and validated; the other views are for reference. Validate saves the slice you see. Next case saves the Dixon.")
+                    Text("Lock keeps the Dixon slice in place. v1 shows the first prediction for checking; edits go to v2.")
                 }
             }
             .font(.caption).foregroundStyle(.secondary)
