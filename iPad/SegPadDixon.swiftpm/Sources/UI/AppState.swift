@@ -68,13 +68,15 @@ final class SeriesPane: Identifiable {
     @ObservationIgnored let volume: ImageVolume
     /// The segmentation being corrected: the only one that is edited and saved.
     @ObservationIgnored let labelMap: LabelMap
-    /// The untouched v1 prediction, shown instead of `labelMap` while checking. Never edited or saved.
-    @ObservationIgnored var v1Map: LabelMap?
-    /// Showing v1 (view only). Every case opens on v2.
-    var showsV1 = false
+    /// Untouched earlier predictions by version, shown instead of `labelMap` while checking. Never edited or saved.
+    @ObservationIgnored var earlierMaps: [Int: LabelMap] = [:]
+    /// Earlier prediction on screen (view only), or nil for the one being corrected. Every case opens on nil.
+    var shownVersion: Int?
+    var showsEarlier: Bool { shownVersion != nil }
+    var currentVersion: String { item?.predictionVersion ?? "v1" }
     /// Keeps the current slice in place until it is unlocked.
     var isLocked = false
-    var displayedMap: LabelMap { showsV1 ? v1Map ?? labelMap : labelMap }
+    var displayedMap: LabelMap { shownVersion.flatMap { earlierMaps[$0] } ?? labelMap }
     @ObservationIgnored let renderer: SliceRenderer
     @ObservationIgnored let mapping: SliceMapping
     @ObservationIgnored let viewport = Viewport()
@@ -293,13 +295,21 @@ final class AppState {
         showToast(p.isLocked ? "Locked on slice \(p.displaySlice.0)" : "Slice unlocked")
     }
 
-    /// Switches between the segmentation being corrected (v2) and the original v1 prediction, for checking.
-    func showV1(_ i: Int, _ on: Bool) {
-        guard let p = pane(i), p.v1Map != nil, p.showsV1 != on else { return }
+    /// Shows an earlier prediction for checking, or the segmentation being corrected (nil).
+    func show(_ i: Int, version: Int?) {
+        guard let p = pane(i), p.shownVersion != version else { return }
+        if let version, p.earlierMaps[version] == nil { return }
         endStroke()
-        p.showsV1 = on
+        p.shownVersion = version
         p.displayedMap.markAllDirty()
         invalidate(pane: i)
+    }
+
+    /// Steps from the newest version to the oldest and back.
+    func showNextVersion(_ i: Int) {
+        guard let p = pane(i) else { return }
+        let older = p.earlierMaps.keys.filter { $0 < p.shownVersion ?? .max }
+        show(i, version: older.max())
     }
 
     /// Positive steps move toward Superior / Anterior / Left (+ world direction).
@@ -456,10 +466,10 @@ final class AppState {
     private struct LoadedPane {
         var pane: SeriesPane
         var segmentation: LoadedSegmentation?
-        /// A correction made on v1: only its validated and edited slices are kept, on top of `segmentation` (v2).
+        /// A correction made on an earlier version: only its validated and edited slices are kept, on top of `segmentation`.
         var earlier: LoadedSegmentation?
         var earlierProgress: SeriesProgress?
-        var v1: LoadedSegmentation?
+        var predictions: [Int: LoadedSegmentation] = [:]
     }
 
     private func loadPane(index: Int, item: SeriesItem?, imageURL: URL, segmentationURL: URL?) async throws -> LoadedPane {
@@ -476,7 +486,7 @@ final class AppState {
         let progress = item.flatMap { CaseLibrary.loadProgress($0.progressURL) }
         if let item, item.isDixon, item.isCorrected {
             // Without a progress file there is no telling which slices were corrected: keep the whole file.
-            if item.isV2, let progress, progress.base != "v2" {
+            if let progress, (progress.base ?? "v1") != item.predictionVersion, item.predictionURL != nil {
                 earlierURL = item.correctedURL
             } else {
                 segURL = item.correctedURL
@@ -484,7 +494,8 @@ final class AppState {
         }
         let seg = try await labels(segURL)
         let earlier = try await labels(earlierURL)
-        let v1 = try await labels(item?.v1URL)
+        var predictions: [Int: LoadedSegmentation] = [:]
+        for p in item?.earlierPredictions ?? [] { predictions[p.version] = try await labels(p.url) }
         let r = try renderer(index)
         try r.load(volume: volume)
         let lm = LabelMap(dims: volume.dims, data: seg?.labels)
@@ -496,7 +507,7 @@ final class AppState {
             pane.edited = Set(prog.editedSlices.filter { $0 >= 0 && $0 < pane.depth })
         }
         return LoadedPane(pane: pane, segmentation: seg, earlier: earlier,
-                          earlierProgress: earlier == nil ? nil : progress, v1: v1)
+                          earlierProgress: earlier == nil ? nil : progress, predictions: predictions)
     }
 
     /// Puts loaded panes on screen with one shared list of segments.
@@ -546,10 +557,10 @@ final class AppState {
                 toShared(map, e)
                 for s in Set(prog.validatedSlices + prog.editedSlices) { p.labelMap.copySlice(s, axis: prog.sliceAxis, from: map) }
             }
-            if let v = l.v1 {
+            for (version, v) in l.predictions {
                 let map = LabelMap(dims: p.volume.dims, data: v.labels)
                 toShared(map, v)
-                p.v1Map = map
+                p.earlierMaps[version] = map
             }
         }
         if segs.isEmpty { _ = ensure(1) }
@@ -762,7 +773,7 @@ final class AppState {
 
     func beginStroke(_ i: Int, at q: CGPoint, force: CGFloat?) {
         if let p = pane(i), !p.isEditable { showToast("\(p.title) is for reference: segment on the Dixon"); return }
-        if pane(i)?.showsV1 == true { showToast("v1 is for checking only: switch to v2 to edit"); return }
+        if let p = pane(i), let v = p.shownVersion { showToast("v\(v) is for checking only: switch to \(p.currentVersion) to edit"); return }
         guard let p = pane(i), let rules = currentRules(for: tool) else {
             if selectedSegment == nil { showToast("Pick a segment first") }
             return
@@ -849,7 +860,7 @@ final class AppState {
     /// Marks the pane's current slice as checked (or unmarks it) and saves the series right away.
     func toggleValidated(_ i: Int) {
         guard let p = pane(i), p.isEditable else { return }
-        if p.showsV1 { showToast("v1 is for checking only: switch to v2 to validate"); return }
+        if let v = p.shownVersion { showToast("v\(v) is for checking only: switch to \(p.currentVersion) to validate"); return }
         let n = p.displaySlice.0
         if p.validated.contains(p.slice) {
             p.validated.remove(p.slice)
@@ -886,7 +897,7 @@ final class AppState {
     /// Shows the slice an undo or redo changes. False when a locked slice is in the way.
     private func reveal(_ step: UndoStep, in p: SeriesPane) -> Bool {
         if let s = step.slice, !move(p, to: s) { return false }
-        showV1(p.id, false)
+        show(p.id, version: nil)
         return true
     }
 

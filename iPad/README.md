@@ -107,7 +107,7 @@ to it as view-only references, linked to the same position.
 ```
 images/<case>_3_POINT_DIXON_0000.nii.gz   Dixon image to segment
 pred/<case>_3_POINT_DIXON.nii.gz          prediction (subfolders such as KL_0/ are fine)
-pred_v2/<case>_3_POINT_DIXON.nii.gz       newer prediction to correct instead (optional)
+pred_v2/, pred_v3/, ...                   newer predictions, same file names (optional)
 context/<case>_AXIAL_PD_FAT_SAT.nii.gz    references: any file with the same case name
 context/<case>_SAG_PD_FAT_SAT.nii.gz      and a plane word (axial, sag, cor)
 context/<case>_HR_COR_STIR.nii.gz
@@ -120,10 +120,10 @@ slider in Slicer). Tap a name, or press B, to switch at once. Segments stay on
 top, edits always go to the Dixon grid, and touch-and-hold contrast acts on
 the image that dominates.
 
-With a `pred_v2/` folder, every case opens on v2, and **v1 | v2** at the top of
-the Dixon view (or V) shows the original `pred/` for checking. v1 is view only.
-A knee corrected on v1 keeps its validated and edited slices; its other slices
-come from v2. `base` in `corrected/<series>.json` says which prediction the
+With `pred_v2/`, `pred_v3/` and so on, every case opens on the newest version.
+**v1 | v2 | v3** at the top of the Dixon view (or V) shows the earlier ones for
+checking, view only. A knee corrected on an earlier version keeps its validated
+and edited slices; its other slices come from the newest. `base` in `corrected/<series>.json` says which prediction the
 untouched slices come from (none = v1).
 
 **Lock** next to *Validate* (or L) keeps the Dixon on its slice: scrolling, the

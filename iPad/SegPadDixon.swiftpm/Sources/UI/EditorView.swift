@@ -156,7 +156,7 @@ struct EditorView: View {
             Button("") { state.select(tool: .fill) }.keyboardShortcut("4", modifiers: .command)
             Button("") { state.toggleBlend() }.keyboardShortcut("b", modifiers: [])
             Button("") { state.toggleLock(state.maximized ?? state.primary) }.keyboardShortcut("l", modifiers: [])
-            Button("") { state.showV1(state.primary, !(state.primaryPane?.showsV1 ?? false)) }.keyboardShortcut("v", modifiers: [])
+            Button("") { state.showNextVersion(state.primary) }.keyboardShortcut("v", modifiers: [])
             Button("") { state.selectSegment(offset: 1) }.keyboardShortcut(.tab, modifiers: [])
         }
         .opacity(0)
@@ -236,8 +236,8 @@ struct SlicePane: View {
 
             VStack(spacing: 0) {
                 header(pane)
-                if pane.showsV1 {
-                    Text("v1 prediction · view only, your corrections are on v2")
+                if let v = pane.shownVersion {
+                    Text("v\(v) prediction · view only, your corrections are on \(pane.currentVersion)")
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .background(Color.purple.opacity(0.85), in: Capsule())
@@ -296,13 +296,13 @@ struct SlicePane: View {
                 .background(.black.opacity(0.5), in: Capsule())
             }
             .foregroundStyle(.white)
-            if pane.v1Map != nil {
-                Picker("Prediction", selection: Binding(get: { pane.showsV1 }, set: { state.showV1(index, $0) })) {
-                    Text("v1").tag(true)
-                    Text("v2").tag(false)
+            if !pane.earlierMaps.isEmpty {
+                Picker("Prediction", selection: Binding(get: { pane.shownVersion }, set: { state.show(index, version: $0) })) {
+                    ForEach(pane.earlierMaps.keys.sorted(), id: \.self) { v in Text("v\(v)").tag(Int?.some(v)) }
+                    Text(pane.currentVersion).tag(Int?.none)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 104)
+                .frame(width: CGFloat(52 * (pane.earlierMaps.count + 1)))
                 .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
             }
             Spacer(minLength: 4)
