@@ -27,6 +27,12 @@ enum SeriesPlane: String, Codable, CaseIterable, Comparable {
     }
 }
 
+/// A prediction and its version: 1 for pred/, N for pred_vN/.
+struct PredictionFile: Hashable {
+    let version: Int
+    let url: URL
+}
+
 /// One image series of a case, with its prediction and the corrected files SegPad writes.
 struct SeriesItem: Identifiable, Hashable {
     var id: String { name }
@@ -34,7 +40,10 @@ struct SeriesItem: Identifiable, Hashable {
     let name: String
     let plane: SeriesPlane?
     let imageURL: URL
-    let predictionURL: URL?
+    /// All predictions of this series, oldest first. The newest is corrected, the others are for checking only.
+    let predictions: [PredictionFile]
+    var predictionURL: URL? { predictions.last?.url }
+    var earlierPredictions: [PredictionFile] { Array(predictions.dropLast()) }
     /// corrected/<name>.nii.gz: the full label map, written on every Validate.
     let correctedURL: URL
     /// corrected/<name>.json: which slices were validated.
@@ -42,8 +51,8 @@ struct SeriesItem: Identifiable, Hashable {
     var isCorrected: Bool
     var validatedCount: Int
 
-    /// What to load as the segmentation: the saved correction if there is one, else the prediction.
-    var segmentationToLoad: URL? { isCorrected ? correctedURL : predictionURL }
+    /// Such as "v2": written to the progress file, so a correction made on an earlier version is recognised later.
+    var predictionVersion: String { "v\(predictions.last?.version ?? 1)" }
 }
 
 /// One case to correct: up to three series (axial, coronal, sagittal) of the same knee and visit.
@@ -72,6 +81,8 @@ struct SeriesProgress: Codable {
     var sliceCount: Int
     var validatedSlices: [Int]
     var editedSlices: [Int]
+    /// Prediction that the untouched slices come from. Files written before versions existed have none (= v1).
+    var base: String?
     var updated: Date
 }
 
@@ -86,6 +97,8 @@ struct CaseStatus: Codable {
 ///   images/<series>_0000.nii.gz or images/<series>.nii.gz   the images (any number of planes per case)
 ///   pred/<series>.nii.gz                                    the prediction to correct (optional)
 ///   pred/KL_2/<series>.nii.gz                               same, with the case list sorted by subfolder
+///   pred_v2/, pred_v3/, …                                   newer predictions: the newest is corrected, the
+///                                                           earlier ones can still be shown for checking
 ///   corrected/<series>.nii.gz + .json                       written by SegPad
 ///   labels.json                                             optional segment names (nnU-Net dataset.json works)
 /// Series of the same case share the part of the name before the plane word,
@@ -97,6 +110,11 @@ enum CaseLibrary {
     static var correctedFolder: URL { root.appendingPathComponent("corrected", isDirectory: true) }
 
     private static let predictionFolders = ["pred", "preds", "prediction", "predictions", "labels", "labelsTr", "seg", "segmentations"]
+    /// "pred_v2" → 2. Nil for any other folder; pred/ is version 1.
+    private static func newerVersion(folder: String) -> Int? {
+        guard folder.hasPrefix("pred_v"), let n = Int(folder.dropFirst(6)), n > 1 else { return nil }
+        return n
+    }
     private static let skipFolders = Set(["corrected"]).union(predictionFolders)
     /// Contrast words dropped from the end of a case name ("..._Water_Axial_..." → "...").
     private static let contrastWords: Set<String> = ["water", "fat", "inphase", "outphase", "in", "out", "wat", "hr", "pd", "t1", "t2", "fs", "stir", "dixon"]
@@ -202,13 +220,22 @@ enum CaseLibrary {
                 for f in niftiFiles(in: sub) { predictions[key(f, isImage: false)] = f }
             }
         }
+        // Newer predictions, by series and version.
+        var newer: [String: [Int: URL]] = [:]
+        for folder in subfolders(of: root) {
+            guard let version = newerVersion(folder: folder.lastPathComponent) else { continue }
+            for dir in [folder] + subfolders(of: folder) {
+                for f in niftiFiles(in: dir) { newer[key(f, isImage: false), default: [:]][version] = f }
+            }
+        }
         var corrected: Set<String> = []
         for f in niftiFiles(in: correctedFolder) { corrected.insert(key(f, isImage: false)) }
 
         // Images: NIfTI files at the top level and in any other folder (and one level below).
         var images: [URL] = niftiFiles(in: root)
         for folder in subfolders(of: root) where !skipFolders.contains(folder.lastPathComponent)
-            && !skipFolders.contains(folder.lastPathComponent.lowercased()) {
+            && !skipFolders.contains(folder.lastPathComponent.lowercased())
+            && newerVersion(folder: folder.lastPathComponent) == nil {
             images += niftiFiles(in: folder)
             for sub in subfolders(of: folder) { images += niftiFiles(in: sub) }
         }
@@ -222,7 +249,10 @@ enum CaseLibrary {
             seen.insert(k)
             let ext = img.lastPathComponent.lowercased().hasSuffix(".gz") ? ".nii.gz" : ".nii"
             let (caseName, plane) = caseKey(series: k)
-            var item = SeriesItem(name: k, plane: plane, imageURL: img, predictionURL: predictions[k],
+            var versions = newer[k] ?? [:]
+            versions[1] = predictions[k]
+            var item = SeriesItem(name: k, plane: plane, imageURL: img,
+                                  predictions: versions.sorted { $0.key < $1.key }.map { PredictionFile(version: $0.key, url: $0.value) },
                                   correctedURL: correctedFolder.appendingPathComponent(k + ext),
                                   isCorrected: corrected.contains(k), validatedCount: 0)
             item.validatedCount = loadProgress(item.progressURL)?.validatedSlices.count ?? 0
@@ -240,7 +270,8 @@ enum CaseLibrary {
             }
             var c = CaseItem(name: name, series: sorted, isDone: false)
             c.isDone = isDone(c.doneURL)
-            if let folder = sorted.lazy.compactMap(\.predictionURL).first?.deletingLastPathComponent().lastPathComponent,
+            // The KL folders are those of pred/, also when newer predictions have none.
+            if let folder = sorted.lazy.compactMap({ $0.predictions.first { $0.version == 1 }?.url }).first?.deletingLastPathComponent().lastPathComponent,
                !predictionFolders.contains(folder), !predictionFolders.contains(folder.lowercased()) { c.group = folder }
             return c
         }

@@ -154,6 +154,7 @@ struct EditorView: View {
             Button("") { state.select(tool: .draw) }.keyboardShortcut("2", modifiers: .command)
             Button("") { state.select(tool: .erase) }.keyboardShortcut("3", modifiers: .command)
             Button("") { state.select(tool: .fill) }.keyboardShortcut("4", modifiers: .command)
+            Button("") { state.showNextVersion(state.primary) }.keyboardShortcut("v", modifiers: [])
             Button("") { state.selectSegment(offset: 1) }.keyboardShortcut(.tab, modifiers: [])
         }
         .opacity(0)
@@ -233,6 +234,14 @@ struct SlicePane: View {
 
             VStack(spacing: 0) {
                 header(pane)
+                if let v = pane.shownVersion {
+                    Text("v\(v) prediction · view only, your corrections are on \(pane.currentVersion)")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(Color.purple.opacity(0.85), in: Capsule())
+                        .foregroundStyle(.white)
+                        .allowsHitTesting(false)
+                }
                 Spacer()
                 SliceScrubber(state: state, pane: pane)
                     .frame(height: 30)
@@ -281,6 +290,15 @@ struct SlicePane: View {
                 .background(.black.opacity(0.5), in: Capsule())
             }
             .foregroundStyle(.white)
+            if !pane.earlierMaps.isEmpty {
+                Picker("Prediction", selection: Binding(get: { pane.shownVersion }, set: { state.show(index, version: $0) })) {
+                    ForEach(pane.earlierMaps.keys.sorted(), id: \.self) { v in Text("v\(v)").tag(Int?.some(v)) }
+                    Text(pane.currentVersion).tag(Int?.none)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: CGFloat(52 * (pane.earlierMaps.count + 1)))
+                .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+            }
             Spacer(minLength: 4)
             if pane.item != nil {
                 Button {

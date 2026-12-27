@@ -67,6 +67,13 @@ final class SeriesPane: Identifiable {
     let item: SeriesItem?
     @ObservationIgnored let volume: ImageVolume
     @ObservationIgnored let labelMap: LabelMap
+    /// Untouched earlier predictions by version, shown instead of `labelMap` while checking. Never edited or saved.
+    @ObservationIgnored var earlierMaps: [Int: LabelMap] = [:]
+    /// Earlier prediction on screen (view only), or nil for the one being corrected. Every case opens on nil.
+    var shownVersion: Int?
+    var showsEarlier: Bool { shownVersion != nil }
+    var currentVersion: String { item?.predictionVersion ?? "v1" }
+    var displayedMap: LabelMap { shownVersion.flatMap { earlierMaps[$0] } ?? labelMap }
     @ObservationIgnored let renderer: SliceRenderer
     @ObservationIgnored let mapping: SliceMapping
     @ObservationIgnored let viewport = Viewport()
@@ -113,7 +120,8 @@ final class SeriesPane: Identifiable {
     var progress: SeriesProgress {
         SeriesProgress(series: item?.name ?? volume.name, plane: (item?.plane?.rawValue ?? orientation.title.lowercased()),
                        sliceAxis: mapping.nAxis, sliceCount: mapping.depth,
-                       validatedSlices: validated.sorted(), editedSlices: edited.sorted(), updated: Date())
+                       validatedSlices: validated.sorted(), editedSlices: edited.sorted(),
+                       base: item?.predictionVersion, updated: Date())
     }
 }
 
@@ -218,7 +226,7 @@ final class AppState {
     func render(_ view: SliceMTKView) {
         guard let p = pane(view.paneIndex) else { return }
         let r = p.renderer
-        r.syncLabels(p.labelMap)
+        r.syncLabels(p.displayedMap)
         if colorsDirty.contains(p.id) { r.updateColors(segments); colorsDirty.remove(p.id) }
         let rect = p.viewport.imageRect(in: view.bounds.size, mapping: p.mapping)
         r.draw(in: view, .init(mapping: p.mapping, slice: min(max(p.slice, 0), p.depth - 1), imageRect: rect,
@@ -232,6 +240,23 @@ final class AppState {
     }
 
     // MARK: - Navigation
+
+    /// Shows an earlier prediction for checking, or the segmentation being corrected (nil).
+    func show(_ i: Int, version: Int?) {
+        guard let p = pane(i), p.shownVersion != version else { return }
+        if let version, p.earlierMaps[version] == nil { return }
+        endStroke()
+        p.shownVersion = version
+        p.displayedMap.markAllDirty()
+        invalidate(pane: i)
+    }
+
+    /// Steps from the newest version to the oldest and back.
+    func showNextVersion(_ i: Int) {
+        guard let p = pane(i) else { return }
+        let older = p.earlierMaps.keys.filter { $0 < p.shownVersion ?? .max }
+        show(i, version: older.max())
+    }
 
     /// Positive steps move toward Superior / Anterior / Left (+ world direction).
     func scroll(_ i: Int, by steps: Int) {
@@ -378,39 +403,63 @@ final class AppState {
         let (volumeURL, segURL) = Loader.splitVolumeAndSegmentation(urls)
         runBusy("Opening \(volumeURL.lastPathComponent)…") {
             let pane = try await self.loadPane(index: 0, item: nil, imageURL: volumeURL, segmentationURL: segURL)
-            self.install(panes: [pane.0], loaded: [pane.1], caseItem: nil)
-            pane.0.saveURL = segURL
+            self.install([pane], caseItem: nil)
+            pane.pane.saveURL = segURL
             self.volumeURL = volumeURL
             self.addRecent(volumeURL: volumeURL, segmentationURL: segURL)
         }
     }
 
-    private func loadPane(index: Int, item: SeriesItem?, imageURL: URL, segmentationURL: URL?) async throws
-        -> (SeriesPane, LoadedSegmentation?) {
+    /// A pane and the label maps read for it, before they share one list of segments.
+    private struct LoadedPane {
+        var pane: SeriesPane
+        var segmentation: LoadedSegmentation?
+        /// A correction made on an earlier version: only its validated and edited slices are kept, on top of `segmentation`.
+        var earlier: LoadedSegmentation?
+        var earlierProgress: SeriesProgress?
+        var predictions: [Int: LoadedSegmentation] = [:]
+    }
+
+    private func loadPane(index: Int, item: SeriesItem?, imageURL: URL, segmentationURL: URL?) async throws -> LoadedPane {
         let volume = try await Task.detached(priority: .userInitiated) {
             try Loader.loadVolume(imageURL)
         }.value
-        var seg: LoadedSegmentation?
-        if let segmentationURL {
-            seg = try await Task.detached(priority: .userInitiated) {
-                try Loader.loadSegmentation(segmentationURL, for: volume)
+        func labels(_ url: URL?) async throws -> LoadedSegmentation? {
+            guard let url else { return nil }
+            return try await Task.detached(priority: .userInitiated) {
+                try Loader.loadSegmentation(url, for: volume)
             }.value
         }
+        var segURL = segmentationURL, earlierURL: URL?
+        let progress = item.flatMap { CaseLibrary.loadProgress($0.progressURL) }
+        if let item, item.isCorrected {
+            // Without a progress file there is no telling which slices were corrected: keep the whole file.
+            if let progress, (progress.base ?? "v1") != item.predictionVersion, item.predictionURL != nil {
+                earlierURL = item.correctedURL
+            } else {
+                segURL = item.correctedURL
+            }
+        }
+        let seg = try await labels(segURL)
+        let earlier = try await labels(earlierURL)
+        var predictions: [Int: LoadedSegmentation] = [:]
+        for p in item?.earlierPredictions ?? [] { predictions[p.version] = try await labels(p.url) }
         let r = try renderer(index)
         try r.load(volume: volume)
         let lm = LabelMap(dims: volume.dims, data: seg?.labels)
         let o = SliceMapping.nativeOrientation(of: volume, hint: item?.plane?.orientation)
         let pane = SeriesPane(id: index, item: item, volume: volume, labelMap: lm, renderer: r, orientation: o)
-        if let item, let prog = CaseLibrary.loadProgress(item.progressURL),
-           prog.sliceAxis == pane.mapping.nAxis {
+        if let prog = progress, prog.sliceAxis == pane.mapping.nAxis {
             pane.validated = Set(prog.validatedSlices.filter { $0 >= 0 && $0 < pane.depth })
             pane.edited = Set(prog.editedSlices.filter { $0 >= 0 && $0 < pane.depth })
         }
-        return (pane, seg)
+        return LoadedPane(pane: pane, segmentation: seg, earlier: earlier,
+                          earlierProgress: earlier == nil ? nil : progress, predictions: predictions)
     }
 
     /// Puts loaded panes on screen with one shared list of segments.
-    private func install(panes newPanes: [SeriesPane], loaded: [LoadedSegmentation?], caseItem: CaseItem?) {
+    private func install(_ loaded: [LoadedPane], caseItem: CaseItem?) {
+        let newPanes = loaded.map(\.pane)
         panes = []
         // Segments: names from labels.json, then any other value found in the files.
         var segs: [Segment] = []
@@ -428,9 +477,8 @@ final class AppState {
             return label
         }
         for (v, n) in CaseLibrary.labelNames() { _ = ensure(v, name: n) }
-        for (p, seg) in zip(newPanes, loaded) {
-            guard let seg else { continue }
-            // Map this file's internal labels to the shared ones.
+        // Maps a file's internal labels to the shared ones.
+        func toShared(_ map: LabelMap, _ seg: LoadedSegmentation) {
             var lut = [UInt8](repeating: 0, count: 256)
             var identity = true
             for s in seg.segments {
@@ -439,12 +487,28 @@ final class AppState {
                 if g != s.label { identity = false }
             }
             if !identity {
-                p.labelMap.data.withUnsafeMutableBufferPointer { d in
+                map.data.withUnsafeMutableBufferPointer { d in
                     for k in 0..<d.count where d[k] != 0 { d[k] = lut[Int(d[k])] }
                 }
-                p.labelMap.markAllDirty()
+                map.markAllDirty()
             }
-            if let w = seg.warning { showToast(w) }
+        }
+        for l in loaded {
+            let p = l.pane
+            if let seg = l.segmentation {
+                toShared(p.labelMap, seg)
+                if let w = seg.warning { showToast(w) }
+            }
+            if let e = l.earlier, let prog = l.earlierProgress, (0...2).contains(prog.sliceAxis) {
+                let map = LabelMap(dims: p.volume.dims, data: e.labels)
+                toShared(map, e)
+                for s in Set(prog.validatedSlices + prog.editedSlices) { p.labelMap.copySlice(s, axis: prog.sliceAxis, from: map) }
+            }
+            for (version, v) in l.predictions {
+                let map = LabelMap(dims: p.volume.dims, data: v.labels)
+                toShared(map, v)
+                p.earlierMaps[version] = map
+            }
         }
         if segs.isEmpty { _ = ensure(1) }
         segs.sort { $0.fileValue < $1.fileValue }
@@ -487,14 +551,14 @@ final class AppState {
             for s in c.series where picked.count < 3 {
                 if s.plane == nil || !picked.contains(where: { $0.plane == s.plane }) { picked.append(s) }
             }
-            var loaded: [(SeriesPane, LoadedSegmentation?)] = []
+            var loaded: [LoadedPane] = []
             for (i, s) in picked.enumerated() {
                 self.busyMessage = "Opening \(s.plane?.rawValue ?? s.name)…"
-                let p = try await self.loadPane(index: i, item: s, imageURL: s.imageURL, segmentationURL: s.segmentationToLoad)
-                p.0.saveURL = s.correctedURL
+                let p = try await self.loadPane(index: i, item: s, imageURL: s.imageURL, segmentationURL: s.predictionURL)
+                p.pane.saveURL = s.correctedURL
                 loaded.append(p)
             }
-            self.install(panes: loaded.map(\.0), loaded: loaded.map(\.1), caseItem: c)
+            self.install(loaded, caseItem: c)
         }
     }
 
@@ -539,7 +603,7 @@ final class AppState {
             }.value
             p.labelMap.data = seg.labels
             p.labelMap.markAllDirty()
-            self.install(panes: [p], loaded: [seg], caseItem: nil)
+            self.install([LoadedPane(pane: p, segmentation: seg)], caseItem: nil)
             p.saveURL = url
             p.isDirty = false
             if let vURL = self.volumeURL { self.addRecent(volumeURL: vURL, segmentationURL: url) }
@@ -653,6 +717,7 @@ final class AppState {
     }
 
     func beginStroke(_ i: Int, at q: CGPoint, force: CGFloat?) {
+        if let p = pane(i), let v = p.shownVersion { showToast("v\(v) is for checking only: switch to \(p.currentVersion) to edit"); return }
         guard let p = pane(i), let rules = currentRules(for: tool) else {
             if selectedSegment == nil { showToast("Pick a segment first") }
             return
@@ -739,6 +804,7 @@ final class AppState {
     /// Marks the pane's current slice as checked (or unmarks it) and saves the series right away.
     func toggleValidated(_ i: Int) {
         guard let p = pane(i) else { return }
+        if let v = p.shownVersion { showToast("v\(v) is for checking only: switch to \(p.currentVersion) to validate"); return }
         let n = p.displaySlice.0
         if p.validated.contains(p.slice) {
             p.validated.remove(p.slice)
@@ -774,6 +840,7 @@ final class AppState {
 
     func undo() {
         guard let step = undoStack.popLast(), let p = pane(step.pane) else { return }
+        show(p.id, version: nil)
         step.record.apply(to: p.labelMap, undo: true)
         redoStack.append(step)
         undoCount = undoStack.count; redoCount = redoStack.count
@@ -784,6 +851,7 @@ final class AppState {
 
     func redo() {
         guard let step = redoStack.popLast(), let p = pane(step.pane) else { return }
+        show(p.id, version: nil)
         step.record.apply(to: p.labelMap, undo: false)
         undoStack.append(step)
         undoCount = undoStack.count; redoCount = redoStack.count

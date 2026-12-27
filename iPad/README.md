@@ -64,6 +64,7 @@ plugged into a Mac: Finder › the iPad › *Files* tab › drag onto SegPad):
 ```
 images/<series>_0000.nii.gz   image (nnU-Net names are matched; plain <series>.nii.gz works too)
 pred/<series>.nii.gz          prediction to correct (optional; subfolders such as KL_0/ are fine)
+pred_v2/<series>.nii.gz       newer prediction (optional; pred_v3/ and so on work too)
 labels.json                   segment names (optional; an nnU-Net dataset.json works)
 corrected/<series>.nii.gz     written by SegPad: the full label map
 corrected/<series>.json       written by SegPad: which slices were validated
@@ -81,6 +82,13 @@ prediction and contrast.
 When the predictions are in subfolders of `pred/` (such as `KL_0/` … `KL_4/`),
 the case list is sorted into them. Pick a folder at the top of the list and
 *Next case* stays inside it. Cases without a folder come last.
+
+A series that has a newer prediction (`pred_v2/`, `pred_v3/`, …) opens on the
+newest one. **v1 | v2** at the top of its view (or V, for the large view) shows
+the earlier ones for checking, view only. A series corrected on an earlier
+version keeps its validated and edited slices; its other slices come from the
+newest. `base` in `corrected/<series>.json` says which prediction the untouched
+slices come from (none = v1).
 
 Correcting only some slices:
 
