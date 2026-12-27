@@ -53,6 +53,11 @@ struct CaseItem: Identifiable, Hashable {
     var series: [SeriesItem]
     /// Set when the case was left with "Next case".
     var isDone: Bool
+    /// Folder of the first series' prediction inside pred/ (such as "KL_2"), or nil when there is none.
+    var group: String?
+
+    /// "KL_2" → "KL 2"; cases without a folder come last.
+    static func groupTitle(_ g: String?) -> String { g?.replacingOccurrences(of: "_", with: " ") ?? "No KL folder" }
 
     var validatedCount: Int { series.reduce(0) { $0 + $1.validatedCount } }
     var doneURL: URL { CaseLibrary.correctedFolder.appendingPathComponent(name + ".case.json") }
@@ -80,6 +85,7 @@ struct CaseStatus: Codable {
 /// Layout (nnU-Net style names are matched automatically):
 ///   images/<series>_0000.nii.gz or images/<series>.nii.gz   the images (any number of planes per case)
 ///   pred/<series>.nii.gz                                    the prediction to correct (optional)
+///   pred/KL_2/<series>.nii.gz                               same, with the case list sorted by subfolder
 ///   corrected/<series>.nii.gz + .json                       written by SegPad
 ///   labels.json                                             optional segment names (nnU-Net dataset.json works)
 /// Series of the same case share the part of the name before the plane word,
@@ -234,8 +240,17 @@ enum CaseLibrary {
             }
             var c = CaseItem(name: name, series: sorted, isDone: false)
             c.isDone = isDone(c.doneURL)
+            if let folder = sorted.lazy.compactMap(\.predictionURL).first?.deletingLastPathComponent().lastPathComponent,
+               !predictionFolders.contains(folder), !predictionFolders.contains(folder.lowercased()) { c.group = folder }
             return c
         }
-        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        .sorted {
+            if $0.group != $1.group {
+                guard let a = $0.group else { return false }
+                guard let b = $1.group else { return true }
+                return a.localizedStandardCompare(b) == .orderedAscending
+            }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
     }
 }

@@ -465,6 +465,13 @@ final class AppState {
     // MARK: - Cases (On My iPad › SegPad)
 
     var cases: [CaseItem] = []
+    /// KL folder chosen in the case list ("" = cases without one, nil = all). Next/previous case stay inside it.
+    var groupFilter: String?
+
+    var filteredCases: [CaseItem] {
+        guard let g = groupFilter else { return cases }
+        return cases.filter { ($0.group ?? "") == g }
+    }
     /// The case being edited, when opened from the case list.
     private(set) var currentCase: CaseItem?
 
@@ -492,11 +499,13 @@ final class AppState {
     }
 
     var nextCase: CaseItem? {
+        let cases = filteredCases
         guard let cur = currentCase, let i = cases.firstIndex(where: { $0.name == cur.name }) else { return nil }
         return cases[(i + 1)...].first { !$0.isDone } ?? cases[(i + 1)...].first
     }
 
     var previousCase: CaseItem? {
+        let cases = filteredCases
         guard let cur = currentCase, let i = cases.firstIndex(where: { $0.name == cur.name }), i > 0 else { return nil }
         return cases[i - 1]
     }
@@ -506,7 +515,7 @@ final class AppState {
         guard let c = currentCase, saveAll(force: true) else { return }
         CaseLibrary.setDone(c, true)
         refreshCases()
-        if let n = nextCase { openCase(n) } else { closeVolume(); showToast("All cases done") }
+        if let n = nextCase { openCase(n) } else { closeVolume(); showToast(groupFilter == nil ? "End of the case list" : "End of this KL folder") }
     }
 
     func openPrevious() {

@@ -63,7 +63,7 @@ plugged into a Mac: Finder › the iPad › *Files* tab › drag onto SegPad):
 
 ```
 images/<series>_0000.nii.gz   image (nnU-Net names are matched; plain <series>.nii.gz works too)
-pred/<series>.nii.gz          prediction to correct (optional)
+pred/<series>.nii.gz          prediction to correct (optional; subfolders such as KL_0/ are fine)
 labels.json                   segment names (optional; an nnU-Net dataset.json works)
 corrected/<series>.nii.gz     written by SegPad: the full label map
 corrected/<series>.json       written by SegPad: which slices were validated
@@ -77,6 +77,10 @@ word: `MB00030_V7_L_20160809_Water_Axial_FSEfw_s4`,
 view (on top in portrait, on the left in landscape) and the axial and coronal
 series in the small ones, each in the plane it was acquired in and with its own
 prediction and contrast.
+
+When the predictions are in subfolders of `pred/` (such as `KL_0/` … `KL_4/`),
+the case list is sorted into them. Pick a folder at the top of the list and
+*Next case* stays inside it. Cases without a folder come last.
 
 Correcting only some slices:
 
