@@ -107,6 +107,30 @@ A case reopens from its saved files, with its validated slices marked.
 Finger tap on a view links the views: the other two jump to the slice through
 that point, and dashed lines show where the other views' slices cut this one.
 
+## SegPad Review
+
+`SegPadReview.swiftpm` is a separate copy of the app (bundle id
+`org.segpad.SegPadReview`, own *On My iPad › SegPad Review* folder) to correct
+knees with a doubtful cartilage thickness map. The map of the mask is shown next
+to the map of another visit and is computed again on the iPad after every edit.
+
+```
+images/<series>_0000.nii.gz      sagittal image, slices along k
+pred/, pred_v2/                  model mask, automatically corrected mask (edited)
+cth/cthmap.bin                   vertices → 202 x 80 map, the same for every knee
+cth/<series>/geometry.bin        reference knee registered to this knee
+cth/<series>/visits/*.npy        maps of the other visits
+cth/<series>/info.json           slices changed automatically, slices without fat suppression
+corrected/                       mask, validated slices and <series>_CTh_map.npy
+```
+
+The white line on the maps is the current MRI slice. Touching a map moves the MRI
+to that point. *Difference* shows this mask minus the other map (red = thinner).
+The registration is not repeated on the iPad: it only needs the bones to stay
+roughly where they are. The thickness is measured between the 3 mm slices by
+shape interpolation, not with the upsampling network used on the cluster, so the
+map is close to the cluster map (r about 0.95) but on average 0.1 mm thinner.
+
 ## SegPad Dixon
 
 `SegPadDixon.swiftpm` is a separate copy of the app (bundle id
