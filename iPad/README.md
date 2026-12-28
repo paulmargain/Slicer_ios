@@ -126,6 +126,9 @@ corrected/                       mask, validated slices and <series>_CTh_map.npy
 
 The white line on the maps is the current MRI slice. Touching a map moves the MRI
 to that point. *Difference* shows this mask minus the other map (red = thinner).
+*Unusable* tags an image that is too bad to segment (`"unusable": true` in
+`corrected/<series>.json`); the case then counts as done and must be left out of
+training. Subfolders of `pred/` (such as `pred/1_Large_gaps/`) group the case list.
 The registration is not repeated on the iPad: it only needs the bones to stay
 roughly where they are. The thickness is measured between the 3 mm slices by
 shape interpolation, not with the upsampling network used on the cluster, so the

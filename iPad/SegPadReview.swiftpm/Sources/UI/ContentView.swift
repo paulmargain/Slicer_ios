@@ -179,7 +179,7 @@ struct CaseListView: View {
             : state.filteredCases.filter { $0.name.localizedCaseInsensitiveContains(filter) }
     }
 
-    /// KL folders in list order, "" for cases without one.
+    /// Groups in list order, "" for cases without one.
     private func groups(_ cases: [CaseItem]) -> [(key: String, cases: [CaseItem])] {
         var out: [(key: String, cases: [CaseItem])] = []
         for c in cases {
@@ -207,12 +207,13 @@ struct CaseListView: View {
 
     var body: some View {
         let done = state.cases.filter(\.isDone).count
+        let unusable = state.cases.filter(\.isUnusable).count
         let slices = state.cases.reduce(0) { $0 + $1.validatedCount }
         VStack(spacing: 0) {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Cases").font(.largeTitle.bold())
-                    Text("\(done) of \(state.cases.count) done · \(slices) slices validated · On My iPad › SegPad Review")
+                    Text("\(done) of \(state.cases.count) done · \(slices) slices validated · \(unusable) unusable · On My iPad › SegPad Review")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -261,11 +262,14 @@ struct CaseListView: View {
                                 state.openCase(c)
                             } label: {
                                 HStack(spacing: 14) {
-                                    Image(systemName: c.isDone ? "checkmark.circle.fill" : (c.validatedCount > 0 ? "circle.lefthalf.filled" : "circle"))
+                                    Image(systemName: c.isUnusable ? "nosign" : c.isDone ? "checkmark.circle.fill" : (c.validatedCount > 0 ? "circle.lefthalf.filled" : "circle"))
                                         .font(.title2)
-                                        .foregroundStyle(c.isDone ? Color.green : (c.validatedCount > 0 ? Color.orange : Color.secondary))
+                                        .foregroundStyle(c.isUnusable ? Color.red : c.isDone ? Color.green : (c.validatedCount > 0 ? Color.orange : Color.secondary))
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(c.name).font(.body.weight(.medium))
+                                        HStack(spacing: 8) {
+                                            Text(c.name).font(.body.weight(.medium))
+                                            if c.isUnusable { Text("Unusable").font(.caption.weight(.semibold)).foregroundStyle(.red) }
+                                        }
                                         HStack(spacing: 8) {
                                             ForEach(c.series) { s in
                                                 HStack(spacing: 4) {

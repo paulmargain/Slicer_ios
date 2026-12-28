@@ -62,11 +62,13 @@ struct CaseItem: Identifiable, Hashable {
     var series: [SeriesItem]
     /// Set when the case was left with "Next case".
     var isDone: Bool
-    /// Folder of the first series' prediction inside pred/ (such as "KL_2"), or nil when there is none.
+    /// An image of the case was tagged as unusable. Such a case counts as done.
+    var isUnusable = false
+    /// Folder of the first series' prediction inside pred/ (such as "1_Large_gaps"), or nil when there is none.
     var group: String?
 
-    /// "KL_2" → "KL 2"; cases without a folder come last.
-    static func groupTitle(_ g: String?) -> String { g?.replacingOccurrences(of: "_", with: " ") ?? "No KL folder" }
+    /// "1_Large_gaps" → "1 Large gaps"; cases without a folder come last.
+    static func groupTitle(_ g: String?) -> String { g?.replacingOccurrences(of: "_", with: " ") ?? "No group" }
 
     var validatedCount: Int { series.reduce(0) { $0 + $1.validatedCount } }
     var doneURL: URL { CaseLibrary.correctedFolder.appendingPathComponent(name + ".case.json") }
@@ -81,6 +83,8 @@ struct SeriesProgress: Codable {
     var sliceCount: Int
     var validatedSlices: [Int]
     var editedSlices: [Int]
+    /// The image itself is too bad to segment: leave the whole series out. Missing = usable.
+    var unusable: Bool?
     /// Prediction that the untouched slices come from. Files written before versions existed have none (= v1).
     var base: String?
     var updated: Date
@@ -96,7 +100,7 @@ struct CaseStatus: Codable {
 /// Layout (nnU-Net style names are matched automatically):
 ///   images/<series>_0000.nii.gz or images/<series>.nii.gz   the images (any number of planes per case)
 ///   pred/<series>.nii.gz                                    the prediction to correct (optional)
-///   pred/KL_2/<series>.nii.gz                               same, with the case list sorted by subfolder
+///   pred/1_Large_gaps/<series>.nii.gz                       same, with the case list sorted by subfolder
 ///   pred_v2/, pred_v3/, …                                   newer predictions: the newest is corrected, the
 ///                                                           earlier ones can still be shown for checking
 ///   corrected/<series>.nii.gz + .json                       written by SegPad
@@ -271,8 +275,9 @@ enum CaseLibrary {
                 }
             }
             var c = CaseItem(name: name, series: sorted, isDone: false)
-            c.isDone = isDone(c.doneURL)
-            // The KL folders are those of pred/, also when newer predictions have none.
+            c.isUnusable = sorted.contains { loadProgress($0.progressURL)?.unusable == true }
+            c.isDone = isDone(c.doneURL) || c.isUnusable
+            // The groups are those of pred/, also when newer predictions have none.
             if let folder = sorted.lazy.compactMap({ $0.predictions.first { $0.version == 1 }?.url }).first?.deletingLastPathComponent().lastPathComponent,
                !predictionFolders.contains(folder), !predictionFolders.contains(folder.lowercased()) { c.group = folder }
             return c

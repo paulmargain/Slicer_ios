@@ -87,6 +87,8 @@ final class SeriesPane: Identifiable {
     /// Slices changed with the Pencil since the case was opened, or in an earlier session.
     var edited: Set<Int> = []
     var isDirty = false
+    /// The image is too bad to segment (saved in corrected/<series>.json).
+    var unusable = false
     /// Thickness maps, for cases with a cth/<series>/ folder.
     @ObservationIgnored var maps: CaseMaps?
     /// Where Save writes the label map (corrected/… for cases).
@@ -123,6 +125,7 @@ final class SeriesPane: Identifiable {
         SeriesProgress(series: item?.name ?? volume.name, plane: (item?.plane?.rawValue ?? orientation.title.lowercased()),
                        sliceAxis: mapping.nAxis, sliceCount: mapping.depth,
                        validatedSlices: validated.sorted(), editedSlices: edited.sorted(),
+                       unusable: unusable ? true : nil,
                        base: item?.predictionVersion, updated: Date())
     }
 }
@@ -499,6 +502,7 @@ final class AppState {
         let lm = LabelMap(dims: volume.dims, data: seg?.labels)
         let o = SliceMapping.nativeOrientation(of: volume, hint: item?.plane?.orientation)
         let pane = SeriesPane(id: index, item: item, volume: volume, labelMap: lm, renderer: r, orientation: o)
+        pane.unusable = progress?.unusable == true
         if let prog = progress, prog.sliceAxis == pane.mapping.nAxis {
             pane.validated = Set(prog.validatedSlices.filter { $0 >= 0 && $0 < pane.depth })
             pane.edited = Set(prog.editedSlices.filter { $0 >= 0 && $0 < pane.depth })
@@ -580,7 +584,7 @@ final class AppState {
     // MARK: - Cases (On My iPad › SegPad Review)
 
     var cases: [CaseItem] = []
-    /// KL folder chosen in the case list ("" = cases without one, nil = all). Next/previous case stay inside it.
+    /// Group chosen in the case list ("" = cases without one, nil = all). Next/previous case stay inside it.
     var groupFilter: String?
 
     var filteredCases: [CaseItem] {
@@ -630,7 +634,7 @@ final class AppState {
         guard let c = currentCase, saveAll(force: true) else { return }
         CaseLibrary.setDone(c, true)
         refreshCases()
-        if let n = nextCase { openCase(n) } else { closeVolume(); showToast(groupFilter == nil ? "End of the case list" : "End of this KL folder") }
+        if let n = nextCase { openCase(n) } else { closeVolume(); showToast(groupFilter == nil ? "End of the case list" : "End of this group") }
     }
 
     func openPrevious() {
@@ -869,6 +873,24 @@ final class AppState {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             }
         }
+    }
+
+    /// Tags the image as too bad to segment (or removes the tag) and saves it right away.
+    func toggleUnusable(_ i: Int) {
+        guard let p = pane(i), let item = p.item else { return }
+        p.unusable.toggle()
+        // Unsaved edits go with it; otherwise only the progress file is written.
+        if p.isDirty {
+            guard save(pane: p) else { p.unusable.toggle(); return }
+        } else {
+            do { try CaseLibrary.saveProgress(p.progress, to: item.progressURL) } catch {
+                p.unusable.toggle()
+                errorMessage = "Could not save the tag: \(error.localizedDescription)"
+                return
+            }
+        }
+        showToast(p.unusable ? "Image tagged as unusable" : "Unusable tag removed")
+        UINotificationFeedbackGenerator().notificationOccurred(p.unusable ? .warning : .success)
     }
 
     // MARK: - Undo

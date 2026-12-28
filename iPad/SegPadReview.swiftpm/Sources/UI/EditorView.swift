@@ -128,6 +128,18 @@ struct EditorView: View {
                 Image(systemName: "sidebar.right")
             }
 
+            if isCase, let p = state.primaryPane, p.item != nil {
+                Button { state.toggleUnusable(p.id) } label: {
+                    Label("Unusable", systemImage: "nosign")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(p.unusable ? Color.red : Color(white: 0.2), in: Capsule())
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(p.unusable ? "on" : "off")
+            }
+
             if isCase {
                 if state.previousCase != nil {
                     Button { state.openPrevious() } label: { Image(systemName: "backward.fill") }
@@ -256,6 +268,14 @@ struct SlicePane: View {
 
             VStack(spacing: 0) {
                 header(pane)
+                if pane.unusable {
+                    Text("Image tagged as unusable")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(Color.red.opacity(0.9), in: Capsule())
+                        .foregroundStyle(.white)
+                        .allowsHitTesting(false)
+                }
                 if let v = pane.shownVersion {
                     Text("v\(v) prediction · view only, your corrections are on \(pane.currentVersion)")
                         .font(.caption.weight(.semibold))
@@ -280,7 +300,7 @@ struct SlicePane: View {
             }
         }
         .overlay(
-            Rectangle().stroke(pane.isValidated ? Color.green.opacity(0.8) : .clear, lineWidth: 3)
+            Rectangle().stroke(pane.unusable ? Color.red : pane.isValidated ? Color.green.opacity(0.8) : .clear, lineWidth: 3)
                 .allowsHitTesting(false)
         )
         .clipped()
