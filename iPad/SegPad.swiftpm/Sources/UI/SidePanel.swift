@@ -129,7 +129,8 @@ struct SidePanel: View {
                 Text("Double tap: full screen")
                 if state.currentCase != nil {
                     Text("Validate saves the slice you see. Next case saves everything.")
-                    Text("v1 | v2: earlier predictions are for checking; edits go to the newest.")
+                    Text("v1 | v2: earlier predictions are for checking; edits go to the newest. "
+                         + "Use v1 slice copies the slice you see. Purple marks: validated on v1.")
                 }
             }
             .font(.caption).foregroundStyle(.secondary)

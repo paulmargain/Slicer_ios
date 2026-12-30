@@ -241,6 +241,15 @@ struct SlicePane: View {
                         .background(Color.purple.opacity(0.85), in: Capsule())
                         .foregroundStyle(.white)
                         .allowsHitTesting(false)
+                    Button { state.useShownSlice(index) } label: {
+                        Label("Use v\(v) slice", systemImage: "arrow.right.doc.on.clipboard")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14).padding(.vertical, 9)
+                            .background(Color.purple, in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 6)
                 }
                 Spacer()
                 SliceScrubber(state: state, pane: pane)
@@ -327,7 +336,7 @@ struct SlicePane: View {
 }
 
 /// A bar along the bottom of each view: drag anywhere on it to jump through the stack.
-/// Green ticks mark validated slices, orange ticks edited ones.
+/// Green ticks mark validated slices, orange ticks edited ones, purple ticks those validated on v1.
 struct SliceScrubber: View {
     let state: AppState
     let pane: SeriesPane
@@ -338,6 +347,10 @@ struct SliceScrubber: View {
             let f = pane.displayFraction(pane.slice)
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.16)).frame(height: 4)
+                ForEach(Array(pane.validatedOnV1), id: \.self) { s in
+                    Rectangle().fill(.purple).frame(width: 4, height: 22)
+                        .offset(x: 6 + pane.displayFraction(s) * w)
+                }
                 ForEach(Array(pane.edited.subtracting(pane.validated)), id: \.self) { s in
                     Rectangle().fill(.orange.opacity(0.9)).frame(width: 2, height: 10)
                         .offset(x: 7 + pane.displayFraction(s) * w)

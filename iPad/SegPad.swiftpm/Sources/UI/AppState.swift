@@ -72,6 +72,8 @@ final class SeriesPane: Identifiable {
     /// Earlier prediction on screen (view only), or nil for the one being corrected. Every case opens on nil.
     var shownVersion: Int?
     var showsEarlier: Bool { shownVersion != nil }
+    /// Slices validated on version 1 before a newer prediction replaced it (v1_validated.json), marked in the slice bar.
+    var validatedOnV1: Set<Int> = []
     var currentVersion: String { item?.predictionVersion ?? "v1" }
     var displayedMap: LabelMap { shownVersion.flatMap { earlierMaps[$0] } ?? labelMap }
     @ObservationIgnored let renderer: SliceRenderer
@@ -249,6 +251,31 @@ final class AppState {
         p.shownVersion = version
         p.displayedMap.markAllDirty()
         invalidate(pane: i)
+    }
+
+    /// Copies the slice on screen from the earlier version shown into the segmentation being corrected. Can be undone.
+    func useShownSlice(_ i: Int) {
+        guard let p = pane(i), let v = p.shownVersion, let map = p.earlierMaps[v], map.dims == p.labelMap.dims else { return }
+        endStroke()
+        let axis = p.mapping.nAxis, s = p.slice, dims = map.dims
+        var lo = SIMD3<Int>.zero, hi = dims &- 1
+        lo[axis] = s; hi[axis] = s
+        var record = EditRecord()
+        for z in lo.z...hi.z {
+            for y in lo.y...hi.y {
+                for x in lo.x...hi.x {
+                    let n = x + dims.x * (y + dims.y * z)
+                    if p.labelMap.data[n] != map.data[n] { record.record(n, old: p.labelMap.data[n], new: map.data[n]) }
+                }
+            }
+        }
+        show(i, version: nil)
+        let n = p.displaySlice.0
+        guard !record.isEmpty else { showToast("Slice \(n) is the same in v\(v) and \(p.currentVersion)"); return }
+        record.include(lo: lo, hi: hi)
+        record.apply(to: p.labelMap, undo: false)
+        commit(UndoStep(pane: i, slice: s, record: record))
+        showToast("Slice \(n): v\(v) copied to \(p.currentVersion). Validate to save it.")
     }
 
     /// Steps from the newest version to the oldest and back.
@@ -452,6 +479,9 @@ final class AppState {
         if let prog = progress, prog.sliceAxis == pane.mapping.nAxis {
             pane.validated = Set(prog.validatedSlices.filter { $0 >= 0 && $0 < pane.depth })
             pane.edited = Set(prog.editedSlices.filter { $0 >= 0 && $0 < pane.depth })
+        }
+        if let item, predictions[1] != nil {
+            pane.validatedOnV1 = Set(CaseLibrary.validatedOnV1(item.name).filter { $0 >= 0 && $0 < pane.depth })
         }
         return LoadedPane(pane: pane, segmentation: seg, earlier: earlier,
                           earlierProgress: earlier == nil ? nil : progress, predictions: predictions)

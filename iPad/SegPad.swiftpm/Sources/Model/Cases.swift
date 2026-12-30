@@ -109,6 +109,12 @@ enum CaseLibrary {
     }
     static var correctedFolder: URL { root.appendingPathComponent("corrected", isDirectory: true) }
 
+    /// Slices validated on version 1 of a series, from the optional v1_validated.json: {"<series>": [0-based slices]}.
+    static func validatedOnV1(_ series: String) -> [Int] {
+        guard let d = try? Data(contentsOf: root.appendingPathComponent("v1_validated.json")) else { return [] }
+        return (try? JSONDecoder().decode([String: [Int]].self, from: d))?[series] ?? []
+    }
+
     private static let predictionFolders = ["pred", "preds", "prediction", "predictions", "labels", "labelsTr", "seg", "segmentations"]
     /// "pred_v2" → 2. Nil for any other folder; pred/ is version 1.
     private static func newerVersion(folder: String) -> Int? {
